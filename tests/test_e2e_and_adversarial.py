@@ -19,11 +19,15 @@ from ba_da_engine.common import EngineError, atomic_write_json, bump_attempt, re
 from ba_da_engine.gates import run_g1_ingest, run_g2_plan, run_g3_calc, run_g4_delivery
 from ba_da_engine.ingest import ingest_file, load_canonical_dataset, register_web_batch
 from ba_da_engine.ops import dispatch_operator
+from ba_da_engine.ops.registry import register_custom_op
 from ba_da_engine.renderers import (
+    render_docx_report,
     render_drawio,
     render_excel_report,
     render_html_report,
     render_markdown_report,
+    render_pdf_report,
+    render_pptx_report,
     render_static_svg_chart,
 )
 
@@ -346,6 +350,150 @@ class TestDataExpertAdversarialAndE2E(unittest.TestCase):
             })
             res = run_g2_plan(self.run_dir, domain_packs_root=ROOT_DIR / "domain_packs")
             self.assertEqual(res["status"], "PASS")
+
+    def test_t12_remaining_operators_m02_neg_m03_ratemix_m04_m05_m06_m08_and_custom(self) -> None:
+        """T12: Cover M02 negative split, M03 rate_mix, M04 drilldown, M05 raw MAD, M06 funnel, M08 EDA, and CUSTOM_ slot."""
+        # M02 negative split
+        df_neg = pd.DataFrame({"cat": ["A", "B", "Refund"], "amt": [500, 300, -120]})
+        r2 = dispatch_operator("M02_structure_pareto", df_neg, {"dim_col": "cat", "metric_col": "amt"})
+        self.assertEqual(r2["mode"], "dual_positive_negative_split")
+        self.assertEqual(r2["positive_total"], 800.0)
+        self.assertEqual(r2["negative_total"], -120.0)
+
+        # M03 rate_mix conservation
+        df_rm = pd.DataFrame({
+            "p": ["P1", "P1", "P2", "P2"],
+            "ch": ["App", "Web", "App", "Web"],
+            "orders": [50, 20, 90, 10],
+            "visits": [100, 100, 150, 50],
+        })
+        r3 = dispatch_operator("M03_variance_pvm", df_rm, {
+            "mode": "rate_mix",
+            "period_col": "p",
+            "base_period": "P1",
+            "curr_period": "P2",
+            "dim_col": "ch",
+            "num_col": "orders",
+            "den_col": "visits",
+        })
+        self.assertLessEqual(r3["conservation_error"], 1e-6)
+
+        # M04 multidim drilldown conservation
+        df_dd = pd.DataFrame({
+            "p": ["P1", "P1", "P2", "P2"],
+            "reg": ["North", "South", "North", "South"],
+            "rev": [100, 200, 160, 170],
+        })
+        r4 = dispatch_operator("M04_multidim_drilldown", df_dd, {
+            "period_col": "p",
+            "base_period": "P1",
+            "curr_period": "P2",
+            "dim_col": "reg",
+            "metric_col": "rev",
+        })
+        self.assertEqual(r4["parent_diff"], 30.0)
+        self.assertEqual(r4["top_positive_drivers"][0]["diff"], 60.0)
+        self.assertEqual(r4["top_negative_drivers"][0]["diff"], -30.0)
+
+        # M05 unscaled MAD path (raw_mad > 0)
+        df_mad = pd.DataFrame({"v": [10, 11, 12, 10, 11, 12, 13, 100]})
+        r5 = dispatch_operator("M05_anomaly_detection", df_mad, {"metric_col": "v"})
+        self.assertEqual(r5["method"], "modified_zscore_unscaled_mad")
+        self.assertGreater(r5["raw_mad"], 0)
+        self.assertEqual(r5["anomaly_count"], 1)
+
+        # M06 funnel conversion
+        df_fn = pd.DataFrame({"visit": [1000], "lead": [200], "deal": [40]})
+        r6 = dispatch_operator("M06_funnel_conversion", df_fn, {"stage_cols": ["visit", "lead", "deal"]})
+        self.assertEqual(r6["stages"][1]["step_conversion_pct"], 20.0)
+        self.assertEqual(r6["stages"][2]["overall_conversion_pct"], 4.0)
+
+        # M08 EDA profile & correlations
+        df_eda = pd.DataFrame({"x": [1, 2, 3, 4, 5], "y": [2, 4, 6, 8, 10]})
+        r8 = dispatch_operator("M08_eda_profile_corr", df_eda, {"method": "pearson"})
+        self.assertIn("do not infer causality", r8["disclaimer"].lower())
+        self.assertEqual(r8["top_correlations"][0]["corr"], 1.0)
+
+        # Controlled CUSTOM_ slot registration & allowlist guard
+        with self.assertRaises(EngineError):
+            register_custom_op("BAD_NAME", lambda d, p: {})
+        register_custom_op("CUSTOM_row_count", lambda d, p: {"op": "CUSTOM_row_count", "rows": len(d)})
+        rc = dispatch_operator("CUSTOM_row_count", df_eda, {})
+        self.assertEqual(rc["rows"], 5)
+
+    def test_t13_json_and_jsonl_ingest(self) -> None:
+        """T13: Verify JSON nested object array and JSONL ingestion inside landing root."""
+        json_path = self.landing / "api_payload.json"
+        atomic_write_json(json_path, {
+            "meta": {"page": 1},
+            "records": [{"order_no": "00789", "amt": 88.5}, {"order_no": "00790", "amt": 11.5}],
+        })
+        p1 = ingest_file(self.run_dir, json_path, self.landing, dataset_id="api_json")
+        self.assertEqual(p1["row_count"], 2)
+        df1 = load_canonical_dataset(self.run_dir, "api_json")
+        self.assertEqual(str(df1.loc[0, "order_no"]), "00789")
+
+        jsonl_path = self.landing / "events.jsonl"
+        jsonl_path.write_text('{"uid":"001","score":10}\n{"uid":"002","score":20}\n', encoding="utf-8")
+        p2 = ingest_file(self.run_dir, jsonl_path, self.landing, dataset_id="events_jsonl")
+        self.assertEqual(p2["row_count"], 2)
+
+    def test_t14_g3_and_g4_negative_blocking(self) -> None:
+        """T14: Verify G3 rejects unbalanced reconciliation and G4 rejects missing evidence_id or placeholders."""
+        atomic_write_json(self.run_dir / "calc_results.json", {
+            "results": {"E01": {"op": "M07_multi_table_reconcile", "control_balance_passed": False}}
+        })
+        with self.assertRaises(EngineError) as g3_ctx:
+            run_g3_calc(self.run_dir)
+        self.assertEqual(g3_ctx.exception.code, "G3_BLOCKED")
+
+        # Valid calc_results, invalid report_bundle (unknown evidence_id + placeholder)
+        atomic_write_json(self.run_dir / "calc_results.json", {"results": {"E01": {"op": "M01_period_kpi_trend"}}})
+        run_g3_calc(self.run_dir)
+        atomic_write_json(self.run_dir / "report_bundle.json", {
+            "title": "Report {{TODO}}",
+            "executive_summary": "Summary",
+            "kpis": [],
+            "findings": [{"claim_type": "fact", "statement": "Rev=100", "evidence_id": "BAD_EID"}],
+            "sections": [],
+        })
+        with self.assertRaises(EngineError) as g4_ctx:
+            run_g4_delivery(self.run_dir)
+        self.assertEqual(g4_ctx.exception.code, "G4_BLOCKED")
+        self.assertGreaterEqual(len(g4_ctx.exception.details["blockers"]), 2)
+
+    def test_t15_optional_renderers_graceful_behavior_and_bad_format(self) -> None:
+        """T15: Verify docx/pptx/pdf renderers handle installed or missing optional deps gracefully, and CLI rejects unknown formats."""
+        csv_path = self.landing / "mini.csv"
+        csv_path.write_text("dt,val\n2026-11-01,100\n", encoding="utf-8")
+        ingest_file(self.run_dir, csv_path, self.landing, dataset_id="mini")
+        run_g1_ingest(self.run_dir)
+        atomic_write_json(self.run_dir / "analysis_plan.json", {
+            "business_question": "Q",
+            "scenario_type": "quick_lookup",
+            "datasets": ["mini"],
+            "steps": [{"step_id": "E01", "op": "M01_period_kpi_trend", "dataset": "mini", "params": {"date_col": "dt", "metric_col": "val"}}],
+        })
+        run_g2_plan(self.run_dir)
+        atomic_write_json(self.run_dir / "calc_results.json", {"results": {"E01": {"op": "M01_period_kpi_trend", "current_value": 100}}})
+        run_g3_calc(self.run_dir)
+        atomic_write_json(self.run_dir / "report_bundle.json", {
+            "title": "Mini Report",
+            "executive_summary": "Total is 100.",
+            "kpis": [{"label": "Total", "value": "100", "raw_value": 100}],
+            "findings": [{"claim_type": "fact", "statement": "Total is 100.", "evidence_id": "E01"}],
+            "sections": [],
+        })
+        run_g4_delivery(self.run_dir)
+
+        for fn, fname in ((render_docx_report, "r.docx"), (render_pptx_report, "r.pptx"), (render_pdf_report, "r.pdf")):
+            out = fn(self.run_dir, self.run_dir / fname)
+            self.assertTrue("path" in out or out.get("status") == "SKIPPED_MISSING_OPTIONAL_DEP")
+
+        p_bad = _run_cli("render", "--run-dir", str(self.run_dir), "--formats", "unknown_fmt")
+        self.assertEqual(p_bad.returncode, 2)
+        self.assertEqual(json.loads(p_bad.stdout)["error_code"], "UNKNOWN_RENDER_FORMAT")
+
 
 
 
