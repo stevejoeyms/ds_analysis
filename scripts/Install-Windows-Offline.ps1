@@ -31,10 +31,12 @@ Write-Host "[1/3] Checking Python ($PythonExe)..."
 & $PythonExe --version
 
 if (Test-Path $WheelsDir) {
-  Write-Host "[2/3] Installing Python dependencies strictly offline from $WheelsDir ..."
-  & $PythonExe -m pip install --no-index --find-links="$WheelsDir" -r (Join-Path $ProjectRoot "requirements.txt")
-  if (Test-Path (Join-Path $ProjectRoot "requirements-optional.txt")) {
-    & $PythonExe -m pip install --no-index --find-links="$WheelsDir" -r (Join-Path $ProjectRoot "requirements-optional.txt")
+  Write-Host "[2/3] Installing incremental Python wheels strictly offline from $WheelsDir ..."
+  $DeltaReq = Join-Path $ProjectRoot "requirements-delta.txt"
+  if (Test-Path $DeltaReq) {
+    & $PythonExe -m pip install --no-index --find-links="$WheelsDir" -r $DeltaReq
+  } else {
+    & $PythonExe -m pip install --no-index --find-links="$WheelsDir" -r (Join-Path $ProjectRoot "requirements.txt")
   }
 } else {
   Write-Host "[2/3] No offline wheels folder found at $WheelsDir; verifying pre-installed Python packages..."

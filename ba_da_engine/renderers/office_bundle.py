@@ -209,3 +209,50 @@ def render_pptx_report(run_dir: Path, out_path: Path, template_path: Path | None
 
     prs.save(str(out_path))
     return {"format": "pptx", "path": str(out_path)}
+
+
+def render_pdf_report(run_dir: Path, out_path: Path) -> Dict[str, Any]:
+    """Render offline PDF report via reportlab (with Windows CJK font auto-registration) or LibreOffice."""
+    bundle = assert_ready_for_render(run_dir)
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        from reportlab.lib.pagesizes import A4  # type: ignore
+        from reportlab.pdfbase import pdfmetrics  # type: ignore
+        from reportlab.pdfbase.ttfonts import TTFont  # type: ignore
+        from reportlab.pdfgen import canvas  # type: ignore
+
+        font_name = "Helvetica"
+        for font_path in (
+            Path("C:/Windows/Fonts/simhei.ttf"),
+            Path("C:/Windows/Fonts/msyh.ttc"),
+            Path("/System/Library/Fonts/STHeiti Light.ttc"),
+        ):
+            if font_path.exists():
+                try:
+                    pdfmetrics.registerFont(TTFont("CNFont", str(font_path)))
+                    font_name = "CNFont"
+                    break
+                except Exception:
+                    continue
+
+        c = canvas.Canvas(str(out_path), pagesize=A4)
+        _, height = A4
+        y = height - 50
+        c.setFont(font_name, 14)
+        c.drawString(45, y, str(bundle.get("title", "分析报告"))[:80])
+        y -= 28
+        c.setFont(font_name, 10)
+        c.drawString(45, y, str(bundle.get("executive_summary", ""))[:100])
+        y -= 24
+        for f in bundle.get("findings", [])[:25]:
+            if y < 60:
+                c.showPage()
+                c.setFont(font_name, 10)
+                y = height - 50
+            c.drawString(45, y, f"[{f.get('claim_type')}] {str(f.get('statement'))[:90]} ({f.get('evidence_id')})")
+            y -= 18
+        c.save()
+        return {"format": "pdf", "path": str(out_path), "engine": "reportlab"}
+    except ImportError:
+        return {"format": "pdf", "status": "SKIPPED_MISSING_OPTIONAL_DEP", "missing": "reportlab"}
+

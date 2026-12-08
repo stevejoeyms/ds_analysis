@@ -1,0 +1,5 @@
+# Incremental wheels not included in ds_analysis_python python-offline.lock.json
+PyYAML>=6.0.0
+docxtpl>=0.16.7
+chardet>=5.2.0
+pywin32>=306; platform_system == "Windows"

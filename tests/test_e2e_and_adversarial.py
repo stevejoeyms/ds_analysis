@@ -289,9 +289,10 @@ class TestDataExpertAdversarialAndE2E(unittest.TestCase):
         p_g4 = _run_cli("gate", "--run-dir", str(self.run_dir), "--stage", "G4")
         self.assertEqual(p_g4.returncode, 0, p_g4.stdout)
 
-        # Render offline HTML, Markdown, Excel, Draw.io
-        p_ren = _run_cli("render", "--run-dir", str(self.run_dir), "--formats", "html,md,xlsx,drawio")
+        # Render offline HTML, Markdown, Excel, Draw.io, SVG, PDF
+        p_ren = _run_cli("render", "--run-dir", str(self.run_dir), "--formats", "html,md,xlsx,drawio,svg,pdf")
         self.assertEqual(p_ren.returncode, 0, p_ren.stdout)
+        self.assertTrue((self.run_dir / "deliverables" / "kpi_chart.svg").exists())
 
         html_text = (self.run_dir / "deliverables" / "report.html").read_text(encoding="utf-8")
         self.assertNotIn("<script>alert(1)</script>", html_text)

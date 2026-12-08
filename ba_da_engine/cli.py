@@ -25,7 +25,9 @@ from .renderers import (
     render_excel_report,
     render_html_report,
     render_markdown_report,
+    render_pdf_report,
     render_pptx_report,
+    render_static_svg_chart,
 )
 
 
@@ -114,8 +116,18 @@ def _cmd_render(args: argparse.Namespace) -> None:
             rendered.append(render_docx_report(run_dir, out_dir / "report.docx"))
         elif fmt == "pptx":
             rendered.append(render_pptx_report(run_dir, out_dir / "report.pptx"))
+        elif fmt == "pdf":
+            rendered.append(render_pdf_report(run_dir, out_dir / "report.pdf"))
         elif fmt == "drawio":
             rendered.append(render_drawio(run_dir, out_dir / "analysis_tree.drawio"))
+        elif fmt in ("svg", "png"):
+            bundle = read_json(run_dir / "report_bundle.json")
+            vals = [
+                {"label": k.get("label", ""), "value": k.get("raw_value", 0)}
+                for k in bundle.get("kpis", [])
+                if isinstance(k.get("raw_value"), (int, float))
+            ]
+            rendered.append(render_static_svg_chart(run_dir, out_dir / f"kpi_chart.{fmt}", vals, title=str(bundle.get("title", "KPI Chart"))))
         else:
             raise EngineError("UNKNOWN_RENDER_FORMAT", f"Unsupported render format: {fmt}")
     record_lineage(run_dir, "render", {"deliverables": rendered})
