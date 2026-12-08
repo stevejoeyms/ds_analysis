@@ -1,0 +1,32 @@
+schema: spec-driven
+
+context: |
+  Project: DSH Data Expert (Universal BA+DA Analysis Plugin & Skill System)
+  Target Runtime: Pure Windows Enterprise Intranet (physical offline, no direct DB access, Python + ds_playwright available).
+  Development Host: macOS (cross-platform Python engine + Windows offline packaging/recalc probes + DSH Cordis plugin + Standard Skills).
+  Methodology Baseline: Anthropic knowledge-work-plugins/data + OpenAI Data Plugin (Context Skills/Semantic Layer/Templates) + IIBA/INFORMS + agentskills.io.
+  Language: Chinese (zh-CN) with mixed English technical terminology.
+
+rules:
+  proposal:
+    - 首部用 1 行声明威胁模型档位（T2 企业内网可信离线环境）、可观测结果与 Out of Scope；局部微调 <= 15 行。
+    - 标准流编码前 SHALL 经独立审计左移审视需求边界、爆破半径与潜在盲区，并将采纳的对抗边界固化到 tasks.md。
+  design:
+    - 明确模块边界、契约冻结与回退机制、写后故障恢复路径及共存版本/存量脏状态兼容边界。
+    - 列出不变量、所有消费点与唯一权威归属（SSOT），严禁同一规则多处漂移（Gate 禁止只藏在 Prompt 中）。
+    - 增量解耦，严控 <= 150 行，禁止贴大段实现代码。
+  specs:
+    - 先读主规格基线再增量；每个 Requirement 含 SHALL/MUST（严禁脱离威胁模型写无界绝对防御），每个 Scenario 含 AC 编号、可观察接受结果与显式拒绝/零副作用断言。
+  tasks:
+    - 原子化拆解并固化「对抗与边界测试矩阵（3–8 条）」及测试层级（单测 / 契约校验 / 真实 E2E 回放）；仅在受影响边界存在风险时按需启用 Golden/跨仓专项用例。
+    - 迭代期优先跑快速门 + 定向测试；1+1 审查收敛封板后跑唯一一次完整 Gate 并把固定 .gate/<runId>/report.json 摘要记入 verification.md。
+
+operations:
+  apply:
+    guidance:
+      - 测试先行、小步提交、边界 Fail-Closed（禁止空 catch 静默吞错）。
+      - 同源二修熔断：同一不变量/失效机制复发或漏修时禁止继续打局部补丁，必须退回重审架构与权威归属。
+  archive:
+    guidance:
+      - 归档前门禁：全量 Gate + 真实 E2E + 1+1 独立只读盲审 + archive-check 全部通过。
+      - 归档后门禁：同步主规格并归档后、Git 提交前，必须复跑 openspec validate --all --strict 与主规格 ID 唯一性/悬空引用检查。

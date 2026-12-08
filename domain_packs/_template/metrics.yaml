@@ -1,0 +1,26 @@
+domain: _template
+version: "1.0.0"
+owner: "business-analytics"
+description: "通用业务域语义模板（遵循 OneData 原子-派生-复合指标分层）"
+
+metrics:
+  - id: net_revenue
+    name: 净收入
+    layer: derived
+    formula: "SUM(amount)"
+    required_filters:
+      - "exclude_test_accounts"
+    unit: "CNY"
+    pitfalls:
+      - "必须排除测试账号与已冲销订单"
+      - "日期口径以支付完成时间为准"
+
+  - id: unit_price
+    name: 客单价/均价
+    layer: composite
+    formula: "net_revenue / order_count"
+    numerator: net_revenue
+    denominator: order_count
+    required_filters:
+      - "exclude_test_accounts"
+    unit: "CNY"

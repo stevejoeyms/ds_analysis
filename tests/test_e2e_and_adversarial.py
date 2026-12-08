@@ -1,0 +1,313 @@
+"""Golden E2E and T1-T10 adversarial test suite for dsh-data-expert."""
+
+from __future__ import annotations
+
+import json
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+import openpyxl
+import pandas as pd
+
+ROOT_DIR = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT_DIR))
+
+from ba_da_engine.common import EngineError, atomic_write_json, bump_attempt, read_json
+from ba_da_engine.gates import run_g1_ingest, run_g2_plan, run_g3_calc, run_g4_delivery
+from ba_da_engine.ingest import ingest_file, load_canonical_dataset, register_web_batch
+from ba_da_engine.ops import dispatch_operator
+from ba_da_engine.renderers import (
+    render_drawio,
+    render_excel_report,
+    render_html_report,
+    render_markdown_report,
+    render_static_svg_chart,
+)
+
+
+def _run_cli(*args: str) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        [sys.executable, "-m", "ba_da_engine.cli", *args],
+        cwd=str(ROOT_DIR),
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+    )
+
+
+class TestDataExpertAdversarialAndE2E(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.base = Path(self.tmp.name)
+        self.landing = self.base / "landing"
+        self.landing.mkdir(parents=True, exist_ok=True)
+        self.run_dir = self.base / "runs" / "run_01"
+        self.run_dir.mkdir(parents=True, exist_ok=True)
+
+    def tearDown(self) -> None:
+        self.tmp.cleanup()
+
+    def test_t1_gb18030_leading_zeros_and_long_ids(self) -> None:
+        """T1: GB18030 CSV with leading-zero order IDs and 18-digit IDs preserves exact string precision."""
+        csv_path = self.landing / "orders_gbk.csv"
+        content = "订单号,长编码,金额,支付日期\n0012345,123456789012345678,1200.50,2026-11-01\n0009988,987654321098765432,800.00,2026-11-02\n"
+        csv_path.write_bytes(content.encode("gb18030"))
+
+        prof = ingest_file(self.run_dir, csv_path, self.landing, dataset_id="orders")
+        self.assertEqual(prof["row_count"], 2)
+        df = load_canonical_dataset(self.run_dir, "orders")
+        self.assertEqual(str(df.loc[0, "订单号"]), "0012345")
+        self.assertEqual(str(df.loc[0, "长编码"]), "123456789012345678")
+        self.assertIn("_security_notice", prof["sample"])
+
+    def test_t2_excel_uncached_formula_blocks_and_merged_cells_work(self) -> None:
+        """T2: Uncached Excel formula triggers G1 BLOCK; valid merged cells + total row are cleaned properly."""
+        bad_xlsx = self.landing / "uncached.xlsx"
+        wb = openpyxl.Workbook()
+        ws = wb.active
+        ws.append(["Region", "Amount"])
+        ws.append(["East", 100])
+        ws.append(["Total", "=SUM(B2:B2)"])  # openpyxl never evaluates cached value -> None
+        wb.save(bad_xlsx)
+
+        with self.assertRaises(EngineError) as ctx:
+            ingest_file(self.run_dir, bad_xlsx, self.landing, dataset_id="bad_xl")
+        self.assertEqual(ctx.exception.code, "EXCEL_UNCACHED_FORMULA")
+
+        # Valid workbook with merged cells and trailing Total row
+        good_xlsx = self.landing / "merged_valid.xlsx"
+        wb2 = openpyxl.Workbook()
+        ws2 = wb2.active
+        ws2.append(["Region", "City", "Amount"])
+        ws2.append(["East", "Shanghai", 300])
+        ws2.append([None, "Hangzhou", 200])
+        ws2.merge_cells("A2:A3")
+        ws2.append(["合计", None, 500])
+        wb2.save(good_xlsx)
+
+        prof = ingest_file(self.run_dir, good_xlsx, self.landing, dataset_id="good_xl")
+        self.assertEqual(prof["row_count"], 2)
+        self.assertEqual(len(prof["ingest_meta"]["stripped_total_rows"]), 1)
+        df = load_canonical_dataset(self.run_dir, "good_xl")
+        self.assertEqual(str(df.loc[1, "Region"]), "East")
+
+    def test_t3_reconcile_cents_null_keys_and_duplicate_quarantine(self) -> None:
+        """T3: M07 uses integer cents, isolates NaN keys and duplicate keys, and enforces 100% balance."""
+        left = pd.DataFrame({
+            "doc_no": ["A01", "A02", "DUP1", "DUP1", None, "L_ONLY"],
+            "amt": ["100.01", "200.02", "50.00", "50.00", "10.00", "-25.50"],
+        })
+        right = pd.DataFrame({
+            "ref_no": ["A01", "A02", "DUP1", "R_ONLY", ""],
+            "amt": ["100.01", "200.05", "100.00", "99.99", "5.00"],
+        })
+        res = dispatch_operator(
+            "M07_multi_table_reconcile",
+            left,
+            {
+                "left_key": "doc_no",
+                "right_key": "ref_no",
+                "left_amount_col": "amt",
+                "right_amount_col": "amt",
+                "tolerance_amount": 0.0,
+            },
+            right_df=right,
+            run_dir=self.run_dir,
+        )
+        self.assertTrue(res["control_balance_passed"])
+        self.assertEqual(res["counts"]["matched_exact"], 1)
+        self.assertEqual(res["counts"]["amount_mismatch"], 1)
+        self.assertEqual(res["counts"]["ambiguous_duplicate_keys"], 1)
+        self.assertEqual(res["counts"]["left_missing_keys"], 1)
+        self.assertTrue((self.run_dir / "reconcile_quarantine.json").exists())
+
+    def test_t4_incomplete_period_and_mad_zero_fallback(self) -> None:
+        """T4: M01 aligns incomplete month on matched days; M05 falls back to IQR when MAD == 0."""
+        df_period = pd.DataFrame({
+            "dt": ["2026-10-01", "2026-10-05", "2026-10-28", "2026-11-01", "2026-11-05"],
+            "rev": [100, 100, 900, 120, 130],
+        })
+        r1 = dispatch_operator("M01_period_kpi_trend", df_period, {"date_col": "dt", "metric_col": "rev"})
+        self.assertEqual(r1["period_alignment"], "matched_days")
+        self.assertEqual(r1["current_value"], 250.0)
+        self.assertEqual(r1["previous_value"], 200.0)
+
+        df_mad0 = pd.DataFrame({"val": [10, 10, 10, 10, 10, 10, 10, 999]})
+        r5 = dispatch_operator("M05_anomaly_detection", df_mad0, {"metric_col": "val"})
+        self.assertIn(r5["method"], ("tukey_iqr_fallback", "percentile_p1_p99_fallback"))
+        self.assertEqual(r5["raw_mad"], 0.0)
+        self.assertGreaterEqual(r5["anomaly_count"], 1)
+
+        # Also check M03 PVM conservation
+        df_pvm = pd.DataFrame({
+            "p": ["2026-10", "2026-10", "2026-11", "2026-11"],
+            "sku": ["S1", "S2", "S1", "S2"],
+            "qty": [10, 20, 12, 18],
+            "rev": [100, 400, 144, 342],
+        })
+        r3 = dispatch_operator("M03_variance_pvm", df_pvm, {
+            "mode": "pvm",
+            "period_col": "p",
+            "base_period": "2026-10",
+            "curr_period": "2026-11",
+            "dim_col": "sku",
+            "qty_col": "qty",
+            "rev_col": "rev",
+        })
+        self.assertLessEqual(r3["conservation_error"], 1e-6)
+
+    def test_t5_and_t8_gate_blocking_and_rollback_isolation(self) -> None:
+        """T5 & T8: G2 blocks hallucinated column & metric drift; renderer fails closed on missing/tampered G4."""
+        csv_path = self.landing / "sales.csv"
+        csv_path.write_text("dt,region,amount\n2026-11-01,East,100\n", encoding="utf-8")
+        ingest_file(self.run_dir, csv_path, self.landing, dataset_id="sales")
+        run_g1_ingest(self.run_dir)
+
+        # Hallucinated column + domain metric missing required filter
+        atomic_write_json(self.run_dir / "analysis_plan.json", {
+            "business_question": "Q",
+            "scenario_type": "periodic_report",
+            "domain_pack": "_template",
+            "metric_ids": ["net_revenue"],
+            "filters": [],
+            "datasets": ["sales"],
+            "steps": [{"step_id": "E01", "op": "M01_period_kpi_trend", "dataset": "sales", "params": {"date_col": "fake_col", "metric_col": "amount"}}],
+        })
+        with self.assertRaises(EngineError) as ctx:
+            run_g2_plan(self.run_dir, domain_packs_root=ROOT_DIR / "domain_packs")
+        self.assertEqual(ctx.exception.code, "G2_BLOCKED")
+
+        # Renderer must fail closed when G4 has not passed
+        atomic_write_json(self.run_dir / "report_bundle.json", {
+            "title": "Test {{PLACEHOLDER}}",
+            "executive_summary": "Summary",
+            "kpis": [],
+            "findings": [{"claim_type": "fact", "statement": "x", "evidence_id": "MISSING"}],
+            "sections": [],
+        })
+        with self.assertRaises(EngineError) as rctx:
+            render_html_report(self.run_dir, self.run_dir / "out.html")
+        self.assertEqual(rctx.exception.code, "RENDER_BLOCKED_GATE_FAILED")
+
+        # Test rollback isolation
+        meta = bump_attempt(self.run_dir, "S2", reason="Fix plan")
+        self.assertEqual(meta["attempt_id"], 2)
+        self.assertFalse((self.run_dir / "analysis_plan.json").exists())
+        self.assertTrue((self.run_dir / "stale" / "attempt_1" / "analysis_plan.json").exists())
+
+    def test_t6_and_t9_path_traversal_xss_and_excel_formula_injection(self) -> None:
+        """T6 & T9: Path traversal blocked; HTML XSS escaped; Excel data cells starting with =/+/-/@ escaped."""
+        batch_dir = self.landing / "web" / "b1"
+        batch_dir.mkdir(parents=True)
+        atomic_write_json(batch_dir / "source_meta.json", {
+            "batch_id": "b1",
+            "source_system": "ERP",
+            "captured_at": "2026-12-08T00:00:00Z",
+            "files": [{"relative_path": "../../../etc/passwd", "capture_mode": "native_export"}],
+        })
+        with self.assertRaises(EngineError) as ctx:
+            register_web_batch(self.run_dir, batch_dir, self.landing)
+        self.assertEqual(ctx.exception.code, "PATH_TRAVERSAL_BLOCKED")
+
+    def test_t7_and_t10_full_cli_e2e_from_ds_playwright_to_ssot_deliverables(self) -> None:
+        """T7 & T10: Full CLI E2E from ds_playwright source_meta.json -> G1 -> G2 -> calc -> G3 -> G4 -> offline HTML/MD/XLSX/DrawIO."""
+        batch_dir = self.landing / "web" / "batch_001"
+        batch_dir.mkdir(parents=True)
+        data_csv = batch_dir / "export.csv"
+        data_csv.write_bytes(
+            (
+                "order_id,dt,region,qty,rev,evil\n"
+                "001001,2026-10-01,East,10,1000,=CMD|'/C calc'!A0\n"
+                "001002,2026-10-02,West,20,2000,<script>alert(1)</script>\n"
+                "001003,2026-11-01,East,15,1800,normal\n"
+                "001004,2026-11-02,West,15,1500,ok\n"
+            ).encode("gbk")
+        )
+        atomic_write_json(batch_dir / "source_meta.json", {
+            "batch_id": "batch_001",
+            "source_system": "intranet_bi",
+            "captured_at": "2026-12-08T10:00:00Z",
+            "expected_rows": 4,
+            "files": [{"relative_path": "export.csv", "capture_mode": "native_export", "dataset_id": "web_sales", "rows": 4}],
+        })
+
+        p_init = _run_cli("init-run", "--run-dir", str(self.run_dir))
+        self.assertEqual(p_init.returncode, 0, p_init.stdout + p_init.stderr)
+
+        p_reg = _run_cli("register-web", "--run-dir", str(self.run_dir), "--landing-root", str(self.landing), "--batch-dir", str(batch_dir))
+        self.assertEqual(p_reg.returncode, 0, p_reg.stdout)
+
+        p_g1 = _run_cli("gate", "--run-dir", str(self.run_dir), "--stage", "G1")
+        self.assertEqual(p_g1.returncode, 0, p_g1.stdout)
+
+        atomic_write_json(self.run_dir / "analysis_plan.json", {
+            "business_question": "分析11月营收变化与区域贡献",
+            "scenario_type": "periodic_report",
+            "domain_pack": "_template",
+            "metric_ids": ["net_revenue"],
+            "filters": ["exclude_test_accounts"],
+            "datasets": ["web_sales"],
+            "steps": [
+                {"step_id": "E01", "op": "M01_period_kpi_trend", "dataset": "web_sales", "params": {"date_col": "dt", "metric_col": "rev"}},
+                {"step_id": "E02", "op": "M02_structure_pareto", "dataset": "web_sales", "params": {"dim_col": "region", "metric_col": "rev"}},
+            ],
+        })
+        p_g2 = _run_cli("gate", "--run-dir", str(self.run_dir), "--stage", "G2", "--domain-packs-root", str(ROOT_DIR / "domain_packs"))
+        self.assertEqual(p_g2.returncode, 0, p_g2.stdout)
+
+        p_calc = _run_cli("calc", "--run-dir", str(self.run_dir))
+        self.assertEqual(p_calc.returncode, 0, p_calc.stdout)
+        calc_out = json.loads(p_calc.stdout)
+        self.assertEqual(calc_out["results"]["E01"]["current_value"], 3300.0)
+
+        p_g3 = _run_cli("gate", "--run-dir", str(self.run_dir), "--stage", "G3")
+        self.assertEqual(p_g3.returncode, 0, p_g3.stdout)
+
+        atomic_write_json(self.run_dir / "report_bundle.json", {
+            "title": "11月经营分析快报",
+            "executive_summary": "11月前2天实现营收3300元，较10月同期3000元增长10%。",
+            "kpis": [{"label": "当期营收", "value": "3,300", "raw_value": 3300, "delta": "+10.0%"}],
+            "findings": [
+                {"claim_type": "fact", "statement": "11月同天数对齐营收为3300元，环比+10.0%。", "evidence_id": "E01"},
+                {"claim_type": "fact", "statement": "East与West区域合计贡献全部营收。", "evidence_id": "E02"},
+            ],
+            "charts": [{
+                "title": "区域结构",
+                "option": {"xAxis": {"type": "category", "data": ["East", "West"]}, "yAxis": {"type": "value"}, "series": [{"type": "bar", "data": [2800, 3500]}]},
+            }],
+            "sections": [{
+                "heading": "样本明细校验",
+                "columns": ["order_id", "evil"],
+                "rows": [{"order_id": "001001", "evil": "=CMD|'/C calc'!A0"}, {"order_id": "001002", "evil": "<script>alert(1)</script>"}],
+            }],
+            "actions": ["持续跟踪East区域高客单订单"],
+            "limitations": ["仅含11月前2日样本，已做同天数对齐"],
+        })
+        p_g4 = _run_cli("gate", "--run-dir", str(self.run_dir), "--stage", "G4")
+        self.assertEqual(p_g4.returncode, 0, p_g4.stdout)
+
+        # Render offline HTML, Markdown, Excel, Draw.io
+        p_ren = _run_cli("render", "--run-dir", str(self.run_dir), "--formats", "html,md,xlsx,drawio")
+        self.assertEqual(p_ren.returncode, 0, p_ren.stdout)
+
+        html_text = (self.run_dir / "deliverables" / "report.html").read_text(encoding="utf-8")
+        self.assertNotIn("<script>alert(1)</script>", html_text)
+        self.assertIn("&lt;script&gt;alert(1)&lt;/script&gt;", html_text)
+        self.assertNotIn("https://cdn.", html_text)
+
+        wb_out = openpyxl.load_workbook(self.run_dir / "deliverables" / "report.xlsx", data_only=False)
+        self.assertIn("Audit_Values", wb_out.sheetnames)
+        self.assertEqual(wb_out["Detail_1"]["B2"].value, "'=CMD|'/C calc'!A0")
+
+        # Tampering report_bundle.json after G4 must be rejected fail-closed
+        (self.run_dir / "report_bundle.json").write_text('{"title":"tampered","executive_summary":"x","kpis":[],"findings":[],"sections":[]}', encoding="utf-8")
+        p_ren_tampered = _run_cli("render", "--run-dir", str(self.run_dir), "--formats", "md")
+        self.assertEqual(p_ren_tampered.returncode, 2)
+        self.assertEqual(json.loads(p_ren_tampered.stdout)["error_code"], "RENDER_BLOCKED_BUNDLE_TAMPERED")
+
+
+if __name__ == "__main__":
+    unittest.main()
