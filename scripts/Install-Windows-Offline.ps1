@@ -6,6 +6,7 @@
 param(
   [string]$ProjectRoot = (Resolve-Path "$PSScriptRoot\..").Path,
   [string]$WheelsDir = (Join-Path (Resolve-Path "$PSScriptRoot\..").Path "assets\wheels-win64"),
+  [string]$PythonExe = "",
   [string]$DshHome = "$env:USERPROFILE\.dsh"
 )
 
@@ -15,18 +16,29 @@ if ($ProjectRoot -match "\s") {
   Write-Warning "ProjectRoot contains spaces ($ProjectRoot). DSH 'plugin add' on Windows may fail on paths with spaces; prefer e.g. C:\dsh-data-expert."
 }
 
-Write-Host "[1/3] Checking Python..."
-python --version
+if (-not $PythonExe) {
+  $Candidates = @(
+    (Join-Path $ProjectRoot ".venv\Scripts\python.exe"),
+    (Join-Path (Split-Path -Parent $ProjectRoot) "ds_analysis_python\.venv\Scripts\python.exe")
+  )
+  foreach ($c in $Candidates) {
+    if (Test-Path -LiteralPath $c) { $PythonExe = $c; break }
+  }
+  if (-not $PythonExe) { $PythonExe = "python" }
+}
+
+Write-Host "[1/3] Checking Python ($PythonExe)..."
+& $PythonExe --version
 
 if (Test-Path $WheelsDir) {
   Write-Host "[2/3] Installing Python dependencies strictly offline from $WheelsDir ..."
-  python -m pip install --no-index --find-links="$WheelsDir" -r (Join-Path $ProjectRoot "requirements.txt")
+  & $PythonExe -m pip install --no-index --find-links="$WheelsDir" -r (Join-Path $ProjectRoot "requirements.txt")
   if (Test-Path (Join-Path $ProjectRoot "requirements-optional.txt")) {
-    python -m pip install --no-index --find-links="$WheelsDir" -r (Join-Path $ProjectRoot "requirements-optional.txt")
+    & $PythonExe -m pip install --no-index --find-links="$WheelsDir" -r (Join-Path $ProjectRoot "requirements-optional.txt")
   }
 } else {
   Write-Host "[2/3] No offline wheels folder found at $WheelsDir; verifying pre-installed Python packages..."
-  python -c "import pandas, numpy, openpyxl, yaml; print('Core Python dependencies OK')"
+  & $PythonExe -c "import pandas, numpy, openpyxl; print('Core Python dependencies OK')"
 }
 
 Write-Host "[3/3] Installing DSH Skills and configuring pnpm offline workspace..."

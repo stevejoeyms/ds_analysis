@@ -60,6 +60,18 @@ def _detect_encoding_and_delimiter(path: Path) -> Tuple[str, str]:
             pass
 
     if chosen_enc is None:
+        try:
+            from charset_normalizer import from_bytes  # type: ignore
+
+            best = from_bytes(raw).best()
+            if best and best.encoding:
+                text = raw.decode(best.encoding)
+                if "\ufffd" not in text:
+                    chosen_enc = best.encoding
+        except Exception:
+            pass
+
+    if chosen_enc is None:
         raise EngineError(
             "ENCODING_UNSUPPORTED",
             f"Unable to cleanly decode file without replacement characters: {path.name}",
@@ -324,6 +336,14 @@ def ingest_file(
         df, meta = _read_csv_safe(resolved)
     elif ext in (".xlsx", ".xlsm"):
         df, meta = _read_excel_safe(resolved, sheet_name=sheet_name)
+    elif ext == ".xls":
+        try:
+            import xlrd  # type: ignore  # noqa: F401
+        except ImportError as exc:
+            raise EngineError("XLS_REQUIRES_XLRD", f"Reading legacy .xls requires xlrd: {resolved.name}") from exc
+        df_raw = pd.read_excel(resolved, sheet_name=sheet_name or 0, engine="xlrd", dtype=str)
+        df, col_types = _cast_dataframe_safely(df_raw.map(lambda v: None if pd.isna(v) else str(v)))
+        meta = {"encoding": "xls-binary", "sheet_name": sheet_name or 0, "column_types": col_types}
     elif ext in (".json", ".jsonl"):
         df, meta = _read_json_safe(resolved)
     else:

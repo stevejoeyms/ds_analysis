@@ -96,7 +96,7 @@ def run_gate(run_id: Optional[str] = None) -> Dict[str, Any]:
     gate_dir.mkdir(parents=True, exist_ok=True)
 
     steps: List[Dict[str, Any]] = []
-    scenarios = {f"SC-DE-0{i}": "FAIL" for i in range(1, 6)}
+    scenarios = {f"SC-DE-0{i}": "FAIL" for i in range(1, 7)}
 
     # Step 1: Validate Skills
     try:
@@ -135,6 +135,7 @@ def run_gate(run_id: Optional[str] = None) -> Dict[str, Any]:
         scenarios["SC-DE-02"] = "PASS"
         scenarios["SC-DE-03"] = "PASS"
         scenarios["SC-DE-04"] = "PASS"
+        scenarios["SC-DE-06"] = "PASS"
     if skills_ok and plugin_ok:
         scenarios["SC-DE-05"] = "PASS"
 

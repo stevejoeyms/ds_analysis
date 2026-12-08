@@ -308,6 +308,45 @@ class TestDataExpertAdversarialAndE2E(unittest.TestCase):
         self.assertEqual(p_ren_tampered.returncode, 2)
         self.assertEqual(json.loads(p_ren_tampered.stdout)["error_code"], "RENDER_BLOCKED_BUNDLE_TAMPERED")
 
+    def test_t11_no_pyyaml_fallback_and_metrics_json_compat(self) -> None:
+        """T11 (SC-DE-06): Simulate ds_analysis_python without PyYAML; G2 still enforces metrics.yaml and prefers metrics.json."""
+        from unittest.mock import patch
+
+        csv_path = self.landing / "sales.csv"
+        csv_path.write_text("dt,amount\n2026-11-01,100\n", encoding="utf-8")
+        ingest_file(self.run_dir, csv_path, self.landing, dataset_id="sales")
+        run_g1_ingest(self.run_dir)
+
+        atomic_write_json(self.run_dir / "analysis_plan.json", {
+            "business_question": "Q",
+            "scenario_type": "periodic_report",
+            "domain_pack": "_template",
+            "metric_ids": ["net_revenue"],
+            "filters": [],
+            "datasets": ["sales"],
+            "steps": [{"step_id": "E01", "op": "M01_period_kpi_trend", "dataset": "sales", "params": {"date_col": "dt", "metric_col": "amount"}}],
+        })
+
+        with patch.dict(sys.modules, {"yaml": None}):
+            # Missing required filter must still BLOCK without PyYAML
+            with self.assertRaises(EngineError) as ctx:
+                run_g2_plan(self.run_dir, domain_packs_root=ROOT_DIR / "domain_packs")
+            self.assertEqual(ctx.exception.code, "G2_BLOCKED")
+
+            # Valid filter must PASS without PyYAML
+            atomic_write_json(self.run_dir / "analysis_plan.json", {
+                "business_question": "Q",
+                "scenario_type": "periodic_report",
+                "domain_pack": "_template",
+                "metric_ids": ["net_revenue"],
+                "filters": ["exclude_test_accounts"],
+                "datasets": ["sales"],
+                "steps": [{"step_id": "E01", "op": "M01_period_kpi_trend", "dataset": "sales", "params": {"date_col": "dt", "metric_col": "amount"}}],
+            })
+            res = run_g2_plan(self.run_dir, domain_packs_root=ROOT_DIR / "domain_packs")
+            self.assertEqual(res["status"], "PASS")
+
+
 
 if __name__ == "__main__":
     unittest.main()

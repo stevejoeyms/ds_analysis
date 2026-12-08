@@ -1,5 +1,4 @@
-# Core deterministic engine dependencies (required)
+# Core deterministic engine dependencies (100% covered by ds_analysis_python offline lock)
 pandas>=2.0.0
 numpy>=1.24.0
 openpyxl>=3.1.0
-PyYAML>=6.0.0

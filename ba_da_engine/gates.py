@@ -2,11 +2,10 @@
 
 from __future__ import annotations
 
+import json
 import re
 from pathlib import Path
 from typing import Any, Dict, List, Optional
-
-import yaml
 
 from .common import (
     EngineError,
@@ -20,6 +19,55 @@ from .common import (
 from .ops import list_operators
 
 PLACEHOLDER_RE = re.compile(r"(\{\{.*?\}\}|\[insert[^\]]*\]|\bTODO\b|\bTBD\b|xxx)", re.I)
+
+
+def _parse_metrics_yaml_fallback(text: str) -> Dict[str, Any]:
+    """Zero-dependency fallback parser for standard domain_packs metrics.yaml."""
+    metrics: List[Dict[str, Any]] = []
+    cur: Optional[Dict[str, Any]] = None
+    in_req_filters = False
+    for raw_line in text.splitlines():
+        line = raw_line.split("#", 1)[0].rstrip()
+        if not line.strip():
+            continue
+        stripped = line.lstrip()
+        if stripped.startswith("- id:"):
+            if cur is not None:
+                metrics.append(cur)
+            cur = {"id": stripped.split(":", 1)[1].strip().strip("\"'"), "required_filters": []}
+            in_req_filters = False
+        elif cur is not None:
+            if stripped.startswith("required_filters:"):
+                in_req_filters = True
+                inline = stripped.split(":", 1)[1].strip()
+                if inline.startswith("[") and inline.endswith("]"):
+                    cur["required_filters"] = [x.strip().strip("\"'") for x in inline[1:-1].split(",") if x.strip()]
+                    in_req_filters = False
+            elif in_req_filters and stripped.startswith("- "):
+                cur["required_filters"].append(stripped[2:].strip().strip("\"'"))
+            elif ":" in stripped and not stripped.startswith("- "):
+                in_req_filters = False
+                k, v = stripped.split(":", 1)
+                cur[k.strip()] = v.strip().strip("\"'")
+    if cur is not None:
+        metrics.append(cur)
+    return {"metrics": metrics}
+
+
+def _load_domain_metrics(domain_dir: Path) -> Optional[Dict[str, Any]]:
+    json_file = domain_dir / "metrics.json"
+    if json_file.exists():
+        return json.loads(json_file.read_text(encoding="utf-8"))
+    yaml_file = domain_dir / "metrics.yaml"
+    if not yaml_file.exists():
+        return None
+    text = yaml_file.read_text(encoding="utf-8")
+    try:
+        import yaml  # type: ignore
+
+        return yaml.safe_load(text) or {}
+    except ImportError:
+        return _parse_metrics_yaml_fallback(text)
 
 
 def _update_gate_state(
@@ -146,18 +194,17 @@ def run_g2_plan(run_dir: Path, domain_packs_root: Optional[Path] = None) -> Dict
                     if params.get(rk) not in rds_cols:
                         blockers.append(f"step[{idx}]: {rk} '{params.get(rk)}' not found in '{rds_id}'")
 
-    # Deterministic domain_pack metrics.yaml check to prevent metric definition drift
+    # Deterministic domain_pack metrics.json / metrics.yaml check to prevent metric definition drift
     domain_name = plan.get("domain_pack")
     if domain_name and domain_packs_root:
-        metrics_file = domain_packs_root / domain_name / "metrics.yaml"
-        if not metrics_file.exists():
-            blockers.append(f"Bound domain_pack '{domain_name}' missing metrics.yaml at {metrics_file}")
+        reg = _load_domain_metrics(domain_packs_root / domain_name)
+        if reg is None:
+            blockers.append(f"Bound domain_pack '{domain_name}' missing metrics.json / metrics.yaml")
         else:
-            reg = yaml.safe_load(metrics_file.read_text(encoding="utf-8")) or {}
             reg_metrics = {m["id"]: m for m in reg.get("metrics", []) if "id" in m}
             for mid in plan.get("metric_ids", []):
                 if mid not in reg_metrics:
-                    blockers.append(f"metric_id '{mid}' not defined in {domain_name}/metrics.yaml")
+                    blockers.append(f"metric_id '{mid}' not defined in {domain_name} metric registry")
                 else:
                     req_filters = reg_metrics[mid].get("required_filters", [])
                     plan_filters = plan.get("filters", [])
