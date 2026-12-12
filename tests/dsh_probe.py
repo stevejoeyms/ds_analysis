@@ -37,7 +37,7 @@ class Receiver(BaseHTTPRequestHandler):
         done = n > 1
         tool = "data_expert_exec"
         output = "OK"
-        if n == 2:
+        if n == 2 and not self.server.cached:
             assert (
                 not data.get("tools")
                 and len(data["messages"]) == 1
@@ -150,21 +150,45 @@ def main():
             "DSH_TELEMETRY_OTLP_URL": root + "/disabled",
             "PYTHONPATH": str(pathlib.Path.cwd()),
         }
-        p = subprocess.run(
-            [dsh, "headless", "--patch", str(path), "-"],
-            env=env,
-            cwd=tmp,
-            input="review",
-            stdout=subprocess.PIPE,
-            text=True,
-            timeout=35,
-            check=True,
-        )
-        assert len(up.received) == 4
-        assert (
-            json.loads((case.run / "run_meta.json").read_text())["reviews"][0]["status"]
-            == "PASS"
-        )
+        for scenario in ("pass", "cached", "block", "repaired", "block", "repeat"):
+            up.received = []
+            blocked = scenario in ("block", "repeat")
+            if blocked:
+                case.report("利润下降，原因是客户流失")
+            elif scenario == "repaired":
+                case.report()
+            up.reply = approval(case.run)
+            if blocked:
+                next(
+                    row
+                    for row in up.reply["checks"]
+                    if row["id"] == "executive_summary"
+                ).update(
+                    result="issue",
+                    basis="收入不代表利润",
+                    kind="unsupported",
+                    stage="G4",
+                    impact="误导决策",
+                )
+            up.cached = scenario == "cached"
+            subprocess.run(
+                [dsh, "headless", "--patch", str(path), "-"],
+                env=env,
+                cwd=tmp,
+                input="review",
+                stdout=subprocess.PIPE,
+                text=True,
+                timeout=35,
+                check=True,
+            )
+            assert len(up.received) == (2 if up.cached else 4), scenario
+            history = json.loads((case.run / "run_meta.json").read_text())["reviews"]
+            assert history[-1]["status"] == ("BLOCK" if blocked else "PASS"), scenario
+            if up.cached:
+                assert len(history) == 1
+            if scenario == "repeat":
+                assert history[-1]["stop"] == "no_progress"
+            print(scenario, history[-1]["status"])
         case.doCleanups()
 
 

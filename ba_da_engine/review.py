@@ -84,8 +84,16 @@ def packet(run):
         dict(brief=brief, goals=goals, coverage=coverage, plan=plan, calculation=calc)
     )
     fingerprint = digest([run.name, meta["attempt_id"], meta["brief_sha256"], hashes])
+    latest = (meta.get("reviews") or [{}])[-1]
+    cached = None
+    if latest.get("fingerprint") == fingerprint and "receipt" in latest:
+        body = {k: v for k, v in latest.items() if k != "receipt"}
+        require(latest["receipt"] == digest(body))
+        cached = latest
+    require(cached or not latest.get("stop"))
     return dict(
         ok=True,
+        cached=cached,
         fingerprint=fingerprint,
         inputs=hashes,
         forward=forward,
@@ -145,20 +153,20 @@ def decide(run, answer):
     meta = get_run_meta(run)
     history = meta.setdefault("reviews", [])
     require(answer.get("fingerprint") == p["fingerprint"])
-    if history and history[-1]["fingerprint"] == p["fingerprint"]:
-        return history[-1]
+    if p["cached"]:
+        return p["cached"]
     require(not history or not history[-1].get("stop"))
     forward = p["forward"]
     evidence = forward["calculation"]["results"]
-    rows = []
+    groups = {}
     for name, targets in (
         ("assessment", forward["goals"]),
         ("checks", p["claims"]),
         ("coverage", forward["goals"]),
     ):
         validate(answer.get(name), targets, evidence)
-        rows.extend(answer[name])
-    rows = sanitized(rows)
+        groups[name] = sanitized(answer[name])
+    rows = [row for group in groups.values() for row in group]
     issues = [r for r in rows if r["result"] == "issue"]
     status = (
         "BLOCK"
@@ -171,7 +179,7 @@ def decide(run, answer):
         fingerprint=p["fingerprint"],
         attempt=meta["attempt_id"],
         status=status,
-        checks=rows,
+        **groups,
     )
     if issues:
         stage = min(i["stage"] for i in issues)
@@ -202,6 +210,7 @@ def decide(run, answer):
         else:
             meta["pending"] = dict(stage=record["rollback"], attempt=meta["attempt_id"])
     require(packet(run)["fingerprint"] == p["fingerprint"])
+    record["receipt"] = digest(record)
     history.append(record)
     atomic_write_json(run / "run_meta.json", meta)
     record_lineage(run, "gate_G5", dict(status=status, fingerprint=p["fingerprint"]))
@@ -210,9 +219,5 @@ def decide(run, answer):
 
 
 def ready(run):
-    meta = get_run_meta(run)
-    latest = (meta.get("reviews") or [{}])[-1]
-    require(
-        latest.get("status") in ("PASS", "WARN")
-        and latest["fingerprint"] == packet(run)["fingerprint"]
-    )
+    latest = packet(run)["cached"]
+    require(latest and latest.get("status") in ("PASS", "WARN"))

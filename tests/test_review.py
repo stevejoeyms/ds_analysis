@@ -225,6 +225,57 @@ class Review(unittest.TestCase):
         self.report("利润下降，原因是客户流失")
         self.assertEqual(self.reject()["stop"], "no_progress")
 
+        self.assertEqual(packet(self.run)["cached"]["stop"], "no_progress")
+        self.report()
+        with self.assertRaises(EngineError):
+            packet(self.run)
+
+    def test_damaged_receipt(self):
+        self.prepare()
+        verdict = decide(self.run, approval(self.run))
+        self.assertEqual(packet(self.run)["cached"], verdict)
+        path = self.run / "run_meta.json"
+        meta = read_json(path)
+        meta["reviews"][-1]["checks"].pop()
+        write(path, meta)
+        with self.assertRaises(EngineError):
+            assert_ready_for_render(self.run)
+
+    def test_callback(self):
+        from ba_da_engine._privacy_rules import Scope
+
+        def dataset(scope, attached=True):
+            tokens, spec = scope.column("phone", ["13800001234", "+86 138 0000 1234"])
+            self.assertEqual(tokens[0], tokens[1])
+            self.source.write_text(
+                "alias,amount\n" + "".join(f"{t},3\n" for t in tokens)
+            )
+            return ingest_file(
+                self.run,
+                self.source,
+                self.base,
+                privacy={"alias": dict(spec, unique=True)} if attached else {},
+            )
+
+        a, b = Scope(), Scope()
+        self.addCleanup(a.close)
+        self.addCleanup(b.close)
+        step = dict(
+            op="M07_multi_table_reconcile",
+            dataset="a",
+            params=dict(left_key="alias", right_key="alias", right_dataset="b"),
+        )
+        datasets = dict(a=dataset(a), b=dataset(a))
+        check_keys(step, datasets)
+        step["params"]["entity"] = "customer"
+        with self.assertRaises(EngineError):
+            check_keys(step, datasets)
+        del step["params"]["entity"]
+        for other in (dataset(b), dataset(a, False)):
+            datasets["b"] = other
+            with self.assertRaises(EngineError):
+                check_keys(step, datasets)
+
     def test_budget(self):
         self.prepare()
         for i in range(4):

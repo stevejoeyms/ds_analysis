@@ -120,6 +120,7 @@ async function execute(ctx, options) {
   try {
     const packet = await runEngineCli({ ...options, command: "review-packet", internal: true });
     if (!packet.ok) return packet;
+    if (packet.cached) return { ok: true, gate: "G5", ...packet.cached };
     const input = await review(packet, await reviewer(ctx));
     return await runEngineCli({ ...options, command: "gate", args: [...args, "--stage", "G5"], input });
   } catch {
