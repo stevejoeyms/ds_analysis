@@ -1,88 +1,76 @@
 import { execFile } from "node:child_process";
-import { promisify } from "node:util";
+import { existsSync } from "node:fs";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
 
-const execFileAsync = promisify(execFile);
+const run = promisify(execFile);
+const root = fileURLToPath(new URL(".", import.meta.url));
+const commands = ["init-run", "ingest", "register-web", "list-ops", "calc", "gate", "render", "bump-attempt"];
 
-const ALLOWED_SUBCOMMANDS = new Set([
-  "init-run",
-  "ingest",
-  "register-web",
-  "list-ops",
-  "calc",
-  "gate",
-  "render",
-  "bump-attempt"
-]);
+export function discoverPythonBin(config = {}, env = process.env, platform = process.platform) {
+  if (config.pythonBin) return config.pythonBin;
+  const host = path.dirname(env.DSH_NODE_EXECUTABLE || process.execPath);
+  const python = path.join(host, "resources/runtime/primary-runtime/dependencies/python/python.exe");
+  if (existsSync(python)) return python;
+  return platform === "win32" ? "python" : "python3";
+}
 
-/**
- * Invoke ba_da_engine.cli strictly via argument array (shell: false) with PYTHONUTF8=1.
- * Prevents command injection and Windows cp936 stdout garbling.
- */
-export async function runEngineCli({ pythonBin = "python", workspaceRoot, command, args = [] }) {
-  if (!ALLOWED_SUBCOMMANDS.has(command)) {
-    throw new Error(`Disallowed ba_da_engine subcommand: ${command}`);
+export function buildRuntimeEnv(env = process.env, platform = process.platform) {
+  // Keep writable workspace and read-only engine resolution independent.
+  const engine = existsSync(path.join(root, "engine")) ? path.join(root, "engine") : path.resolve(root, "../..");
+  const paths = [engine];
+  const child = { ...env, PYTHONUTF8: "1", PYTHONIOENCODING: "utf-8", PYTHONSAFEPATH: "1" };
+  if (platform === "win32") {
+    const vendor = path.join(root, "vendor");
+    for (const sub of [".", "win32", "win32/lib", "Pythonwin", "pywin32_system32"]) paths.push(path.join(vendor, sub));
+    child.PATH = [path.join(vendor, "pywin32_system32"), env.PATH].filter(Boolean).join(path.delimiter);
   }
-  const safeArgs = ["-m", "ba_da_engine.cli", command, ...args.map((a) => String(a))];
+  child.PYTHONPATH = [...paths, env.PYTHONPATH].filter(Boolean).join(path.delimiter);
+  return child;
+}
+
+export async function runEngineCli({ pythonBin = discoverPythonBin(), workspaceRoot, command, args = [] }) {
+  if (!commands.includes(command) || !Array.isArray(args) || args.some(arg => typeof arg !== "string")) {
+    throw new TypeError("Invalid data-expert command or arguments");
+  }
   try {
-    const { stdout } = await execFileAsync(pythonBin, safeArgs, {
-      cwd: workspaceRoot,
-      shell: false,
-      windowsHide: true,
-      maxBuffer: 4 * 1024 * 1024,
-      env: { ...process.env, PYTHONUTF8: "1", PYTHONIOENCODING: "utf-8" }
+    const result = await run(pythonBin, ["-m", "ba_da_engine.cli", command, ...args], {
+      shell: false, cwd: workspaceRoot, windowsHide: true, maxBuffer: 4 * 1024 * 1024,
+      env: buildRuntimeEnv()
     });
-    return JSON.parse(stdout);
-  } catch (err) {
-    if (err.stdout) {
+    return JSON.parse(result.stdout);
+  } catch (error) {
+    if (error.stdout) {
       try {
-        return JSON.parse(err.stdout);
+        const response = JSON.parse(error.stdout);
+        if (response?.ok === false) return response;
       } catch {
-        // Fall through with structured error
+        // Keep diagnostics bounded and avoid forwarding command arguments.
       }
     }
-    return {
-      ok: false,
-      status: "ERROR",
-      error_code: "HOST_EXEC_FAILED",
-      message: err.message || "Failed to execute ba_da_engine.cli"
-    };
+    return { ok: false, status: "ERROR", error_code: "HOST_EXEC_FAILED",
+      message: "Cannot run ba_da_engine.cli. Check pythonBin, workspaceRoot and Python dependencies.",
+      cause: error.code ?? "INVALID_OUTPUT" };
   }
 }
 
 export function apply(ctx, config = {}) {
+  if (typeof ctx.tools?.register !== "function") return;
+  const pythonBin = discoverPythonBin(config);
   const workspaceRoot = config.workspaceRoot || process.cwd();
-  const pythonBin = config.pythonBin || (process.platform === "win32" ? "python" : "python3");
-  const ac = new AbortController();
-
-  if (ctx.tools && typeof ctx.tools.register === "function") {
-    ctx.tools.register({
-      name: "data_expert_exec",
-      description: "Execute deterministic BA+DA Python CLI commands (ingest, calc, gate, render) with bounded JSON output.",
-      parameters: {
-        type: "object",
-        required: ["command"],
-        properties: {
-          command: {
-            type: "string",
-            enum: Array.from(ALLOWED_SUBCOMMANDS)
-          },
-          args: {
-            type: "array",
-            items: { type: "string" }
-          }
-        }
-      },
-      handler: async ({ command, args = [] }) => {
-        return runEngineCli({ pythonBin, workspaceRoot, command, args });
-      }
-    });
-  }
-
-  ctx.effect(() => {
-    return () => {
-      ac.abort();
-    };
+  ctx.tools.register({
+    name: "data_expert_exec",
+    description: "Run a deterministic BA+DA command in the configured workspace.",
+    parameters: {
+      type: "object", required: ["command"],
+      properties: { command: { type: "string", enum: [...commands] }, args: { type: "array", items: { type: "string" } } }
+    },
+    execute: ({ command, args }) => runEngineCli({ pythonBin, workspaceRoot, command, args }),
+    output: {
+      schema: { type: "object" },
+      render: (_args, result) => [{ type: "text", text: JSON.stringify(result, null, 2) }]
+    }
   });
 }
 

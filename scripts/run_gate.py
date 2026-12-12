@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
-TRACKED_DIRS = [".dsh/skills", "ba_da_engine", "contracts", "domain_packs", "plugins/data-expert", "scripts", "tests"]
+TRACKED_DIRS = ["assets/vendor", "assets/wheels-win64", ".dsh/skills", "ba_da_engine", "contracts", "domain_packs", "plugins/data-expert", "scripts", "tests"]
 
 
 def compute_tree_digest(root: Path = ROOT_DIR) -> str:
@@ -74,7 +74,8 @@ def validate_plugin_and_node_smoke() -> Dict[str, Any]:
         "const ctx = { tools: { register: (t) => { registered = t; } }, effect: () => {} };"
         "apply(ctx, { workspaceRoot: process.cwd(), pythonBin: process.env.PYTHON_BIN || 'python3' });"
         "if (!registered || registered.name !== 'data_expert_exec') throw new Error('Tool not registered');"
-        "const res = await registered.handler({ command: 'list-ops', args: [] });"
+        "if (!registered.output?.schema || typeof registered.output.render !== 'function') throw new Error('Missing output contract');"
+        "const res = await registered.execute({ command: 'list-ops', args: [] });"
         "if (!res.ok || !Array.isArray(res.operators) || !res.operators.includes('M07_multi_table_reconcile')) throw new Error('CLI smoke failed');"
         "console.log(JSON.stringify({ ok: true, count: res.operators.length }));"
     )
@@ -96,7 +97,7 @@ def run_gate(run_id: Optional[str] = None) -> Dict[str, Any]:
     gate_dir.mkdir(parents=True, exist_ok=True)
 
     steps: List[Dict[str, Any]] = []
-    scenarios = {f"SC-DE-0{i}": "FAIL" for i in range(1, 7)}
+    scenarios = {f"SC-DE-0{i}": "FAIL" for i in range(1, 8)}
 
     # Step 1: Validate Skills
     try:
@@ -115,6 +116,14 @@ def run_gate(run_id: Optional[str] = None) -> Dict[str, Any]:
     except Exception as exc:
         steps.append({"name": "validate-plugin-node-smoke", "status": "FAIL", "error": str(exc)})
         plugin_ok = False
+
+    installed = subprocess.run(
+        ["node", "tests/plugin-contract.test.js"], cwd=ROOT_DIR,
+        env={**subprocess.os.environ, "PYTHON": sys.executable}, capture_output=True, text=True)
+    if installed.returncode == 0:
+        scenarios["SC-DE-07"] = "PASS"
+    steps.append({"name": "installed-plugin", "status": scenarios["SC-DE-07"],
+                  "error": installed.stderr[-2000:] if installed.returncode else None})
 
     # Step 3: Run unittest suite
     loader = unittest.TestLoader()
@@ -166,6 +175,8 @@ def archive_check(report_path: Path) -> None:
         raise SystemExit("archive-check FAILED: gate report incomplete")
     if report.get("treeDigest") != compute_tree_digest():
         raise SystemExit("archive-check FAILED: treeDigest mismatch (files changed after gate run)")
+    if set(report.get("scenarios", {})) != {f"SC-DE-0{i}" for i in range(1, 8)}:
+        raise SystemExit("archive-check FAILED: missing scenario coverage")
     for sc_id, status in report.get("scenarios", {}).items():
         if status != "PASS":
             raise SystemExit(f"archive-check FAILED: scenario {sc_id} is {status}")

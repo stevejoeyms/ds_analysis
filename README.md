@@ -32,3 +32,7 @@ python -m ba_da_engine.cli register-web --run-dir workspace/runs/demo --landing-
 ```bash
 python3 scripts/run_gate.py
 ```
+
+## DSH 插件 0.1.3
+
+在仓库根目录执行 `python scripts/build_plugin_package.py` 生成独立插件 tgz。直接在源码目录运行 npm pack 会遗漏引擎和依赖。构建脚本离线校验仓库内 Windows CPython 3.12 x64 增量 wheel，基础环境仍需 requirements.txt。技能安装、可选依赖和路径覆盖见 [插件说明](plugins/data-expert/README.md)。用 Python 3.11+ 执行 `python scripts/run_gate.py` 可同时检查引擎、工具契约和安装后的插件。

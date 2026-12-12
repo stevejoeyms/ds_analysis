@@ -1,2 +1,4 @@
-insert:
-  '@local/data-expert': {}
+- insert:
+    - id: data-expert
+      name: '@local/data-expert'
+      config: {}
