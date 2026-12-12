@@ -8,6 +8,7 @@ import sys
 import tempfile
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
 from test_review import Review, approval
 import threading
 from contextlib import contextmanager
@@ -51,8 +52,7 @@ class Receiver(BaseHTTPRequestHandler):
                 and "executive_summary" in str(data["messages"])
             )
             output = json.dumps(self.server.reply)
-        if n == 4:
-            print(str(data["messages"])[-450:])
+
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream")
         self.end_headers()
@@ -141,6 +141,14 @@ def main():
         up.run = case.run
         up.reply = approval(case.run)
         env = {
+            **{
+                k: os.environ[k]
+                for k in ("SYSTEMROOT", "WINDIR", "COMSPEC", "PATHEXT")
+                if k in os.environ
+            },
+            "TEMP": tmp,
+            "TMP": tmp,
+            "PYTHONUTF8": "1",
             "HOME": tmp,
             "USERPROFILE": tmp,
             "DSH_HOME": str(path.parent / ".dsh"),
@@ -178,6 +186,7 @@ def main():
                 input="review",
                 stdout=subprocess.PIPE,
                 text=True,
+                encoding="utf-8",
                 timeout=35,
                 check=True,
             )
@@ -191,6 +200,9 @@ def main():
             print(scenario, history[-1]["status"])
         case.doCleanups()
 
+
+if not __debug__:
+    raise SystemExit("E2E requires Python assertions. Disable -O and PYTHONOPTIMIZE.")
 
 if __name__ == "__main__":
     main()
