@@ -1,4 +1,4 @@
-"""Fail-Closed renderer entry guard verifying G1-G4 gates and report_bundle SHA256."""
+"""Fail-Closed renderer entry guard verifying G1-G5 gates and report_bundle SHA256."""
 
 from __future__ import annotations
 
@@ -9,12 +9,12 @@ from ..common import EngineError, get_run_meta, read_json, sha256_file
 
 
 def assert_ready_for_render(run_dir: Path) -> Dict[str, Any]:
-    """Ensure G1-G4 passed and report_bundle.json has not been tampered with since G4."""
+    """Ensure G1-G5 passed and report_bundle.json has not been tampered with since G4."""
     state_path = run_dir / "gates_state.json"
     bundle_path = run_dir / "report_bundle.json"
 
     if not state_path.exists():
-        raise EngineError("RENDER_BLOCKED_NO_GATES", "gates_state.json missing; run G1-G4 gates before rendering.")
+        raise EngineError("RENDER_BLOCKED_NO_GATES", "gates_state.json missing; run G1-G5 gates before rendering.")
     if not bundle_path.exists():
         raise EngineError("RENDER_BLOCKED_NO_BUNDLE", "report_bundle.json missing.")
 
@@ -42,4 +42,6 @@ def assert_ready_for_render(run_dir: Path) -> Dict[str, Any]:
             "report_bundle.json SHA256 differs from G4 signed hash; re-run G4 gate before rendering.",
         )
 
+    from ..review import ready
+    ready(run_dir)
     return read_json(bundle_path)

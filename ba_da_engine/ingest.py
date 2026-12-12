@@ -302,10 +302,11 @@ def _build_dataset_profile(
             col_info["sum"] = float(non_null.sum())
         columns_summary.append(col_info)
 
+    from .controls import sanitized
     sample_records = json.loads(df.head(20).to_json(orient="records", force_ascii=False))
     return {
         "dataset_id": dataset_id,
-        "source_file": str(source_path),
+        "source_file": sanitized(str(source_path)),
         "source_sha256": source_sha,
         "row_count": int(len(df)),
         "column_count": int(len(df.columns)),
@@ -313,7 +314,7 @@ def _build_dataset_profile(
         "column_types": ingest_meta["column_types"],
         "ingest_meta": {k: v for k, v in ingest_meta.items() if k != "column_types"},
         "canonical_storage": storage_meta,
-        "sample": truncate_rows(sample_records, max_rows=20),
+        "sample": truncate_rows(sanitized(sample_records), max_rows=20),
     }
 
 
@@ -323,13 +324,17 @@ def ingest_file(
     landing_root: Path,
     dataset_id: Optional[str] = None,
     sheet_name: Optional[str] = None,
+    privacy=None,
 ) -> Dict[str, Any]:
     """Ingest a single file inside landing_root into run_dir and update profile.json."""
     resolved = ensure_within_root(source_path, landing_root)
     if not resolved.exists() or not resolved.is_file():
         raise EngineError("SOURCE_FILE_MISSING", f"Source file does not exist: {resolved}")
 
+    from .controls import sanitized
     ds_id = dataset_id or re.sub(r"[^a-zA-Z0-9_-]+", "_", resolved.stem).strip("_") or "dataset"
+    if sanitized(ds_id)!=ds_id or not re.fullmatch(r"[A-Za-z0-9_-]+",ds_id):
+        raise EngineError("INVALID_DATASET","Invalid dataset identifier")
     ext = resolved.suffix.lower()
 
     if ext in (".csv", ".tsv", ".txt"):
@@ -352,6 +357,10 @@ def ingest_file(
     if len(df) == 0:
         raise EngineError("EMPTY_DATASET", f"Ingested dataset '{ds_id}' has 0 data rows.")
 
+    from .controls import minimize
+    if any(sanitized(str(c))!=str(c) for c in df.columns):
+        raise EngineError("PRIVATE_HEADER","请先移除列名中的个人值")
+    df=minimize(df,meta,privacy or {})
     source_sha = sha256_file(resolved)
     storage_meta = _persist_canonical(df, run_dir / "datasets", ds_id)
     ds_profile = _build_dataset_profile(df, ds_id, resolved, source_sha, meta, storage_meta)
@@ -366,7 +375,7 @@ def ingest_file(
         "ingest",
         {
             "dataset_id": ds_id,
-            "source_file": str(resolved),
+            "source_file": sanitized(str(resolved)),
             "source_sha256": source_sha,
             "row_count": len(df),
             "canonical_sha256": storage_meta["sha256"],
@@ -387,18 +396,33 @@ def register_web_batch(run_dir: Path, batch_dir: Path, landing_root: Path) -> Di
     if not files:
         raise EngineError("SOURCE_META_EMPTY", "source_meta.json contains no files.")
 
+    from .controls import sanitized
     ingested: List[Dict[str, Any]] = []
     for idx, fitem in enumerate(files):
         rel_path = fitem.get("relative_path", "")
         candidate = ensure_within_root(resolved_batch / rel_path, landing_root)
         ds_id = fitem.get("dataset_id") or f"web_{meta.get('batch_id', 'batch')}_{idx + 1}"
-        prof = ingest_file(run_dir, candidate, landing_root, dataset_id=ds_id, sheet_name=fitem.get("sheet_name"))
+        if any(i["dataset_id"]==ds_id for i in ingested):
+            raise EngineError("DUPLICATE_DATASET","批次内数据集重名")
+        prof = ingest_file(run_dir, candidate, landing_root, dataset_id=ds_id, sheet_name=fitem.get("sheet_name"),privacy=fitem.get("privacy"))
 
-        expected = fitem.get("rows") or meta.get("expected_rows")
+        expected = fitem.get("rows")
         if expected is not None and int(expected) != prof["row_count"]:
             prof["coverage_mismatch"] = {"expected_rows": int(expected), "actual_rows": prof["row_count"]}
+        profile=read_json(run_dir/"profile.json")
+        profile["datasets"][ds_id]=prof
+        atomic_write_json(run_dir/"profile.json",profile)
         ingested.append({"dataset_id": ds_id, "row_count": prof["row_count"], "source_sha256": prof["source_sha256"]})
 
+    profile=read_json(run_dir/"profile.json")
+    total=sum(item["row_count"] for item in ingested)
+    for item in ingested:
+        ds=profile["datasets"][item["dataset_id"]]
+        if meta.get("expected_rows") is not None and int(meta["expected_rows"])!=total:
+            ds["coverage_mismatch"]={"expected_rows":int(meta["expected_rows"]),"actual_rows":total}
+        if meta.get("coverage")=="sample" and str(meta.get("sample_reason") or "").strip():
+            ds["sample_reason"]=sanitized(meta["sample_reason"])
+    atomic_write_json(run_dir/"profile.json",profile)
     manifest_path = run_dir / "data_manifest.json"
     manifest = {
         "batch_id": meta.get("batch_id"),
@@ -408,6 +432,7 @@ def register_web_batch(run_dir: Path, batch_dir: Path, landing_root: Path) -> Di
         "registered_at": now_iso(),
         "ingested": ingested,
     }
+    manifest=sanitized(manifest)
     atomic_write_json(manifest_path, manifest)
     record_lineage(run_dir, "register_web_batch", manifest)
     return manifest

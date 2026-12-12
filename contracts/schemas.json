@@ -27,6 +27,8 @@
         }
       }
     },
+    "user_brief": {"type":"object","required":["question"],"properties":{"question":{"type":"string","minLength":1},"objectives":{"type":"array","items":{"type":"string"}},"approved_changes":{"type":"array","items":{"type":"string"}}}},
+    "review": {"type":"object","required":["fingerprint","assessment","coverage","checks"],"properties":{"fingerprint":{"type":"string"},"assessment":{"type":"array"},"coverage":{"type":"array"},"checks":{"type":"array"}}},
     "analysis_plan": {
       "type": "object",
       "required": ["business_question", "scenario_type", "datasets", "steps"],
@@ -36,6 +38,8 @@
         "domain_pack": {"type": ["string", "null"]},
         "metric_ids": {"type": "array", "items": {"type": "string"}},
         "datasets": {"type": "array", "items": {"type": "string"}, "minItems": 1},
+        "filters":{"type":"array","items":{"type":"string"},"uniqueItems":true},
+        "filter_rules":{"type":"object","additionalProperties":{"type":"object","required":["column","op","value"],"properties":{"op":{"enum":["eq","ne","gt","ge","lt","le","in"]},"column":{"type":"string"},"dataset":{"type":"string"}}}},
         "comparison_baseline": {"type": "string"},
         "steps": {
           "type": "array",

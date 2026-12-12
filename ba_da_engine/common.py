@@ -127,13 +127,20 @@ def bump_attempt(run_dir: Path, from_stage: str, reason: str = "") -> Dict[str, 
         "S4": ["report_bundle.json", "gates_state.json"],
     }
     moved: List[str] = []
-    for fname in stage_artifacts.get(from_stage, ["gates_state.json"]):
+    for fname in stage_artifacts.get(from_stage, ["gates_state.json"])+["deliverables"]:
         src = run_dir / fname
-        if src.exists():
+        if src.exists() and not (stale_dir/fname).exists():
             shutil.move(str(src), str(stale_dir / fname))
             moved.append(fname)
 
     new_attempt = old_attempt + 1
+    previous=stale_dir/"gates_state.json"
+    if previous.exists():
+        state=read_json(previous)
+        if state.get("attempt_id")==old_attempt:
+            state["attempt_id"]=new_attempt
+            state["gates"]={k:v for k,v in state["gates"].items() if k[1:]<from_stage[1:]}
+            atomic_write_json(run_dir/"gates_state.json",state)
     meta["attempt_id"] = new_attempt
     meta["updated_at"] = now_iso()
     meta["last_rollback"] = {"from_stage": from_stage, "reason": reason, "moved": moved, "at": now_iso()}

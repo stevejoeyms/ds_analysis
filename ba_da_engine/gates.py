@@ -94,6 +94,7 @@ def _update_gate_state(
     }
     if extra:
         entry.update(extra)
+    state["gates"] = {k:v for k,v in state["gates"].items() if k < gate_id}
     state["gates"][gate_id] = entry
     atomic_write_json(state_path, state)
     record_lineage(run_dir, f"gate_{gate_id}", entry)
@@ -120,7 +121,7 @@ def run_g1_ingest(run_dir: Path) -> Dict[str, Any]:
         if not ds.get("source_sha256"):
             blockers.append(f"{ds_id}: missing source_sha256")
         if ds.get("coverage_mismatch"):
-            warnings.append(f"{ds_id}: web capture row mismatch {ds['coverage_mismatch']}")
+            (warnings if ds.get("sample_reason") else blockers).append(f"{ds_id}: web capture row mismatch {ds['coverage_mismatch']}")
         for col in ds.get("columns", []):
             nr = col.get("null_rate", 0.0)
             if nr > 0.20:
@@ -129,7 +130,7 @@ def run_g1_ingest(run_dir: Path) -> Dict[str, Any]:
                 warnings.append(f"{ds_id}.{col['name']}: moderate null_rate={nr:.1%}")
 
     status = "BLOCK" if blockers else ("WARN" if warnings else "PASS")
-    res = _update_gate_state(run_dir, "G1", status, warnings, blockers)
+    res = _update_gate_state(run_dir, "G1", status, warnings, blockers, extra={"profile_sha256":sha256_file(profile_path)})
     if status == "BLOCK":
         raise EngineError("G1_BLOCKED", "Ingest gate G1 blocked.", details=res)
     return res
@@ -196,6 +197,35 @@ def run_g2_plan(run_dir: Path, domain_packs_root: Optional[Path] = None) -> Dict
 
     # Deterministic domain_pack metrics.json / metrics.yaml check to prevent metric definition drift
     domain_name = plan.get("domain_pack")
+    from .controls import check_keys, rules
+    if domain_name and not domain_packs_root:
+        blockers.append("domain pack root required")
+    ids=set()
+    used=set()
+    for i,step in enumerate(plan.get("steps",[]),1):
+        eid=step.get("step_id") or f"E{i:02d}"
+        if eid in ids:
+            blockers.append("duplicate evidence id")
+        ids.add(eid)
+        used.add(step.get("dataset"))
+        if step.get("op")=="M07_multi_table_reconcile":
+            used.add(step.get("params",{}).get("right_dataset"))
+        if not blockers:
+            try:
+                check_keys(step,datasets)
+            except (EngineError,KeyError) as exc:
+                blockers.append(str(exc))
+    if not blockers:
+        try:
+            applied=set()
+            for ds in used:
+                if ds not in plan["datasets"]:
+                    blockers.append("undeclared dataset")
+                applied.update(k for k,_ in rules(plan,ds,datasets[ds]["column_types"]))
+            if applied!=set(plan.get("filters",[])):
+                blockers.append("filter targets unused dataset")
+        except EngineError as exc:
+            blockers.append(str(exc))
     if domain_name and domain_packs_root:
         reg = _load_domain_metrics(domain_packs_root / domain_name)
         if reg is None:
@@ -240,7 +270,15 @@ def run_g3_calc(run_dir: Path) -> Dict[str, Any]:
     warnings: List[str] = []
     blockers: List[str] = []
 
+    from .controls import conservation, check_gate_files
+    if (run_dir/"profile.json").exists():
+        check_gate_files(run_dir,2)
+        state=read_json(run_dir/"gates_state.json")
+        if state["gates"]["G2"].get("executed_sha256")!=sha256_file(calc_path):
+            blockers.append("missing execution trace or modified calculation")
     for eid, item in results.items():
+        if not conservation(item):
+            blockers.append(f"{eid}: decomposition does not balance")
         op = item.get("op", "")
         if item.get("warning"):
             warnings.append(f"{eid} ({op}): {item['warning']}")
@@ -285,11 +323,18 @@ def run_g4_delivery(run_dir: Path) -> Dict[str, Any]:
     warnings: List[str] = []
     blockers: List[str] = []
 
+    from .controls import binding_ok,sanitized,check_gate_files
+    if (run_dir/"profile.json").exists():
+        check_gate_files(run_dir,3)
+    if sanitized(bundle)!=bundle:
+        blockers.append("report contains possible personal data")
     for idx, finding in enumerate(bundle.get("findings", [])):
         eid = finding.get("evidence_id", "")
         ctype = finding.get("claim_type", "")
         if ctype != "unknown_gap" and eid not in valid_eids:
             blockers.append(f"finding[{idx}] references unknown evidence_id '{eid}'")
+        if not binding_ok(finding,calc["results"].get(eid,{})):
+            blockers.append(f"finding[{idx}] numeric binding mismatch")
         if not finding.get("statement"):
             blockers.append(f"finding[{idx}] has empty statement")
 

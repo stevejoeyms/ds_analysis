@@ -71,3 +71,15 @@ try {
 } finally {
   await rm(temporary, { recursive: true, force: true });
 }
+
+const { review } = await import("../plugins/data-expert/index.js");
+const calls = [];
+const verdict = await review({ forward: { goals: { question: "利润" } }, report: { title: "收入" }, claims: ["title"], fingerprint: "x" }, async (_, body) => {
+  calls.push(body);
+  return calls.length === 1 ? { assessment: [{ id: "question" }] } : { checks: [], coverage: [] };
+});
+assert.equal(calls.length, 2);
+assert.equal(calls[0].report, undefined);
+assert.deepEqual(calls[1].assessment, verdict.assessment);
+assert.equal(calls[1].report.title, "收入");
+assert.equal(verdict.fingerprint, "x");

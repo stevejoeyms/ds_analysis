@@ -1,6 +1,6 @@
 ---
 name: ba-da-delivery
-description: BA+DA 专业报告交付规范：基于已通过 G4 校验的单一事实源 report_bundle.json，按场景按需渲染离线 HTML(ECharts)、Markdown、Excel、Word、PPT 与 Draw.io。
+description: BA+DA 专业报告交付规范：基于已通过 G5 校验的单一事实源 report_bundle.json，按场景按需渲染离线 HTML(ECharts)、Markdown、Excel、Word、PPT 与 Draw.io。
 ---
 
 # 报告表达与多形态离线交付规范
@@ -21,4 +21,4 @@ description: BA+DA 专业报告交付规范：基于已通过 G4 校验的单一
 ```bash
 python -m ba_da_engine.cli render --run-dir <run_dir> --formats html,md,xlsx
 ```
-渲染器强制 Fail-Closed 校验 G1–G4 状态与 `report_bundle.json` SHA256，切勿跳过 Gate 手动修改输出文件。
+渲染器强制 Fail-Closed 校验 G1–G5 状态与 `report_bundle.json` SHA256，切勿跳过 Gate 手动修改输出文件。

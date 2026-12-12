@@ -29,7 +29,10 @@ def m01_period_kpi_trend(df: pd.DataFrame, params: Dict[str, Any]) -> Dict[str, 
 
     work = df[[date_col, metric_col]].copy()
     work[date_col] = pd.to_datetime(work[date_col], errors="coerce")
-    work[metric_col] = pd.to_numeric(work[metric_col], errors="coerce")
+    if agg not in ("sum","mean","nunique","count","min","max","median"):
+        raise EngineError("INVALID_AGG","Unsupported aggregation")
+    if agg not in ("nunique","count"):
+        work[metric_col] = pd.to_numeric(work[metric_col], errors="coerce")
     work = work.dropna(subset=[date_col, metric_col])
     if work.empty:
         raise EngineError("EMPTY_AFTER_FILTER", "No valid date/metric rows for M01 period trend.")
@@ -59,6 +62,7 @@ def m01_period_kpi_trend(df: pd.DataFrame, params: Dict[str, Any]) -> Dict[str, 
     return {
         "op": "M01_period_kpi_trend",
         "metric": metric_col,
+        "agg":agg,
         "latest_period": str(latest_p),
         "latest_max_day": latest_days,
         "period_alignment": alignment_mode,
@@ -190,7 +194,7 @@ def m03_variance_pvm(df: pd.DataFrame, params: Dict[str, Any]) -> Dict[str, Any]
             mix_eff += (q1 - q0) * (p0 - p_bar0)
 
         reconstructed = price_eff + pure_vol_eff + mix_eff
-        if abs(reconstructed - total_var) > 1e-4:
+        if abs(reconstructed - total_var) > 1e-6:
             raise EngineError(
                 "CONSERVATION_ASSERTION_FAILED",
                 f"PVM decomposition mismatch: sum={reconstructed} vs total_variance={total_var}",
@@ -200,10 +204,10 @@ def m03_variance_pvm(df: pd.DataFrame, params: Dict[str, Any]) -> Dict[str, Any]
             "mode": "pvm",
             "base_total": round(r0_tot, 4),
             "curr_total": round(r1_tot, 4),
-            "total_variance": round(total_var, 4),
-            "price_effect": round(price_eff, 4),
-            "volume_effect": round(pure_vol_eff, 4),
-            "mix_effect": round(mix_eff, 4),
+            "total_variance": round(total_var, 9),
+            "price_effect": round(price_eff, 9),
+            "volume_effect": round(pure_vol_eff, 9),
+            "mix_effect": round(mix_eff, 9),
             "conservation_error": round(abs(reconstructed - total_var), 8),
         }
 
@@ -247,9 +251,9 @@ def m03_variance_pvm(df: pd.DataFrame, params: Dict[str, Any]) -> Dict[str, Any]
         "mode": "rate_mix",
         "base_rate": round(r0_tot, 6),
         "curr_rate": round(r1_tot, 6),
-        "total_rate_change": round(total_diff, 6),
-        "rate_effect": round(rate_eff, 6),
-        "mix_effect": round(mix_eff, 6),
+        "total_rate_change": round(total_diff, 9),
+        "rate_effect": round(rate_eff, 9),
+        "mix_effect": round(mix_eff, 9),
         "conservation_error": round(abs((rate_eff + mix_eff) - total_diff), 10),
     }
 

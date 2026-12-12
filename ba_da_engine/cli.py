@@ -16,6 +16,8 @@ from .common import (
     read_json,
     record_lineage,
 )
+from .common import sha256_file
+from .controls import filtered, sanitized, check_gate_files
 from .gates import run_g1_ingest, run_g2_plan, run_g3_calc, run_g4_delivery
 from .ingest import ingest_file, load_canonical_dataset, register_web_batch
 from .ops import dispatch_operator, list_operators
@@ -42,6 +44,10 @@ def _cmd_init_run(args: argparse.Namespace) -> None:
     run_dir = Path(args.run_dir).resolve()
     run_dir.mkdir(parents=True, exist_ok=True)
     meta = get_run_meta(run_dir)
+    if args.brief_file:
+        from .review import freeze
+        freeze(run_dir,read_json(Path(args.brief_file)))
+        meta=get_run_meta(run_dir)
     record_lineage(run_dir, "init_run", {"run_id": run_dir.name})
     _emit({"ok": True, "run_dir": str(run_dir), "meta": meta})
 
@@ -50,7 +56,7 @@ def _cmd_ingest(args: argparse.Namespace) -> None:
     run_dir = Path(args.run_dir).resolve()
     landing_root = Path(args.landing_root).resolve()
     source_path = Path(args.source)
-    prof = ingest_file(run_dir, source_path, landing_root, dataset_id=args.dataset_id, sheet_name=args.sheet)
+    prof = ingest_file(run_dir, source_path, landing_root, dataset_id=args.dataset_id, sheet_name=args.sheet,privacy=read_json(Path(args.privacy_file)) if args.privacy_file else None)
     _emit({"ok": True, "dataset_id": prof["dataset_id"], "row_count": prof["row_count"], "profile_path": str(run_dir / "profile.json")})
 
 
@@ -64,6 +70,7 @@ def _cmd_register_web(args: argparse.Namespace) -> None:
 
 def _cmd_calc(args: argparse.Namespace) -> None:
     run_dir = Path(args.run_dir).resolve()
+    check_gate_files(run_dir,2)
     plan = read_json(run_dir / "analysis_plan.json")
     results: Dict[str, Any] = {}
     for idx, step in enumerate(plan.get("steps", [])):
@@ -71,13 +78,25 @@ def _cmd_calc(args: argparse.Namespace) -> None:
         op_name = step["op"]
         ds_id = step["dataset"]
         params = step.get("params", {})
-        df = load_canonical_dataset(run_dir, ds_id)
-        right_df = load_canonical_dataset(run_dir, params["right_dataset"]) if op_name == "M07_multi_table_reconcile" else None
-        res = dispatch_operator(op_name, df, params, right_df=right_df, run_dir=run_dir)
-        results[step_id] = res
-
-    calc_payload = {"run_id": run_dir.name, "results": results}
-    atomic_write_json(run_dir / "calc_results.json", calc_payload)
+        trace={}
+        def load(ds):
+            df=load_canonical_dataset(run_dir,ds)
+            subset,applied=filtered(df,plan,ds)
+            trace[ds]={"rows":len(df),"selected":len(subset),"filters":applied}
+            return subset
+        df=load(ds_id)
+        right_df=load(params["right_dataset"]) if op_name=="M07_multi_table_reconcile" else None
+        res=dispatch_operator(op_name,df,params,right_df=right_df,run_dir=run_dir)
+        if params.get("unit"):
+            res["unit"]=params["unit"]
+        results[step_id]=sanitized(dict(res,execution=trace))
+    check_gate_files(run_dir,2)
+    calc_path=run_dir/"calc_results.json"
+    atomic_write_json(calc_path,{"run_id":run_dir.name,"results":results})
+    state=read_json(run_dir/"gates_state.json")
+    state["gates"]={k:v for k,v in state["gates"].items() if k<="G2"}
+    state["gates"]["G2"]["executed_sha256"]=sha256_file(calc_path)
+    atomic_write_json(run_dir/"gates_state.json",state)
     record_lineage(run_dir, "calc", {"steps_executed": list(results.keys())})
     _emit({"ok": True, "evidence_ids": list(results.keys()), "results": results})
 
@@ -86,7 +105,10 @@ def _cmd_gate(args: argparse.Namespace) -> None:
     run_dir = Path(args.run_dir).resolve()
     dp_root = Path(args.domain_packs_root).resolve() if args.domain_packs_root else None
     stage = args.stage.upper()
-    if stage == "G1":
+    if stage=="G5":
+        from .review import decide
+        res=decide(run_dir,json.load(sys.stdin))
+    elif stage == "G1":
         res = run_g1_ingest(run_dir)
     elif stage == "G2":
         res = run_g2_plan(run_dir, domain_packs_root=dp_root)
@@ -146,6 +168,7 @@ def main() -> None:
 
     p_init = sub.add_parser("init-run")
     p_init.add_argument("--run-dir", required=True)
+    p_init.add_argument("--brief-file")
     p_init.set_defaults(func=_cmd_init_run)
 
     p_ing = sub.add_parser("ingest")
@@ -154,6 +177,7 @@ def main() -> None:
     p_ing.add_argument("--source", required=True)
     p_ing.add_argument("--dataset-id")
     p_ing.add_argument("--sheet")
+    p_ing.add_argument("--privacy-file")
     p_ing.set_defaults(func=_cmd_ingest)
 
     p_web = sub.add_parser("register-web")
@@ -169,9 +193,13 @@ def main() -> None:
     p_calc.add_argument("--run-dir", required=True)
     p_calc.set_defaults(func=_cmd_calc)
 
+    from .review import packet,recover
+    review=sub.add_parser("review-packet")
+    review.add_argument("--run-dir",required=True)
+    review.set_defaults(func=lambda a:_emit(packet(Path(a.run_dir).resolve())))
     p_gate = sub.add_parser("gate")
     p_gate.add_argument("--run-dir", required=True)
-    p_gate.add_argument("--stage", required=True, choices=["G1", "G2", "G3", "G4"])
+    p_gate.add_argument("--stage", required=True, choices=["G1", "G2", "G3", "G4", "G5"])
     p_gate.add_argument("--domain-packs-root")
     p_gate.set_defaults(func=_cmd_gate)
 
@@ -189,12 +217,14 @@ def main() -> None:
 
     args = parser.parse_args()
     try:
+        if hasattr(args,"run_dir"):
+            recover(Path(args.run_dir).resolve())
         args.func(args)
     except EngineError as err:
         code = 2 if err.status == "BLOCK" else 1
         _emit(err.to_dict(), exit_code=code)
     except Exception as exc:
-        _emit({"ok": False, "status": "ERROR", "error_code": "UNHANDLED_EXCEPTION", "message": str(exc)}, exit_code=1)
+        _emit({"ok": False, "status": "ERROR", "error_code": "UNHANDLED_EXCEPTION", "message": type(exc).__name__}, exit_code=1)
 
 
 if __name__ == "__main__":

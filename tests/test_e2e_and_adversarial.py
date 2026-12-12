@@ -15,6 +15,7 @@ import pandas as pd
 ROOT_DIR = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT_DIR))
 
+from test_review import approval,freeze,decide
 from ba_da_engine.common import EngineError, atomic_write_json, bump_attempt, read_json
 from ba_da_engine.gates import run_g1_ingest, run_g2_plan, run_g3_calc, run_g4_delivery
 from ba_da_engine.ingest import ingest_file, load_canonical_dataset, register_web_batch
@@ -223,24 +224,25 @@ class TestDataExpertAdversarialAndE2E(unittest.TestCase):
         data_csv = batch_dir / "export.csv"
         data_csv.write_bytes(
             (
-                "order_id,dt,region,qty,rev,evil\n"
-                "001001,2026-10-01,East,10,1000,=CMD|'/C calc'!A0\n"
-                "001002,2026-10-02,West,20,2000,<script>alert(1)</script>\n"
-                "001003,2026-11-01,East,15,1800,normal\n"
-                "001004,2026-11-02,West,15,1500,ok\n"
+                "order_id,dt,region,qty,rev,evil,is_test\n"
+                "001001,2026-10-01,East,10,1000,=CMD|'/C calc'!A0,0\n"
+                "001002,2026-10-02,West,20,2000,<script>alert(1)</script>,0\n"
+                "001003,2026-11-01,East,15,1800,normal,0\n"
+                "001004,2026-11-02,West,15,1500,ok,0\n001005,2026-11-02,East,5,999,excluded,1\n"
             ).encode("gbk")
         )
         atomic_write_json(batch_dir / "source_meta.json", {
             "batch_id": "batch_001",
             "source_system": "intranet_bi",
             "captured_at": "2026-12-08T10:00:00Z",
-            "expected_rows": 4,
-            "files": [{"relative_path": "export.csv", "capture_mode": "native_export", "dataset_id": "web_sales", "rows": 4}],
+            "expected_rows": 5,
+            "files": [{"relative_path": "export.csv", "capture_mode": "native_export", "dataset_id": "web_sales", "rows": 5}],
         })
 
         p_init = _run_cli("init-run", "--run-dir", str(self.run_dir))
         self.assertEqual(p_init.returncode, 0, p_init.stdout + p_init.stderr)
 
+        freeze(self.run_dir,{"question":"分析11月营收变化与区域贡献"})
         p_reg = _run_cli("register-web", "--run-dir", str(self.run_dir), "--landing-root", str(self.landing), "--batch-dir", str(batch_dir))
         self.assertEqual(p_reg.returncode, 0, p_reg.stdout)
 
@@ -253,6 +255,7 @@ class TestDataExpertAdversarialAndE2E(unittest.TestCase):
             "domain_pack": "_template",
             "metric_ids": ["net_revenue"],
             "filters": ["exclude_test_accounts"],
+            "filter_rules":{"exclude_test_accounts":{"column":"is_test","op":"eq","value":0}},
             "datasets": ["web_sales"],
             "steps": [
                 {"step_id": "E01", "op": "M01_period_kpi_trend", "dataset": "web_sales", "params": {"date_col": "dt", "metric_col": "rev"}},
@@ -293,6 +296,8 @@ class TestDataExpertAdversarialAndE2E(unittest.TestCase):
         p_g4 = _run_cli("gate", "--run-dir", str(self.run_dir), "--stage", "G4")
         self.assertEqual(p_g4.returncode, 0, p_g4.stdout)
 
+        self.assertEqual(_run_cli("render","--run-dir",str(self.run_dir),"--formats","md").returncode,2)
+        decide(self.run_dir,approval(self.run_dir))
         # Render offline HTML, Markdown, Excel, Draw.io, SVG, PDF
         p_ren = _run_cli("render", "--run-dir", str(self.run_dir), "--formats", "html,md,xlsx,drawio,svg,pdf")
         self.assertEqual(p_ren.returncode, 0, p_ren.stdout)
@@ -318,7 +323,7 @@ class TestDataExpertAdversarialAndE2E(unittest.TestCase):
         from unittest.mock import patch
 
         csv_path = self.landing / "sales.csv"
-        csv_path.write_text("dt,amount\n2026-11-01,100\n", encoding="utf-8")
+        csv_path.write_text("dt,amount,is_test\n2026-11-01,100,0\n", encoding="utf-8")
         ingest_file(self.run_dir, csv_path, self.landing, dataset_id="sales")
         run_g1_ingest(self.run_dir)
 
@@ -345,6 +350,7 @@ class TestDataExpertAdversarialAndE2E(unittest.TestCase):
                 "domain_pack": "_template",
                 "metric_ids": ["net_revenue"],
                 "filters": ["exclude_test_accounts"],
+            "filter_rules":{"exclude_test_accounts":{"column":"is_test","op":"eq","value":0}},
                 "datasets": ["sales"],
                 "steps": [{"step_id": "E01", "op": "M01_period_kpi_trend", "dataset": "sales", "params": {"date_col": "dt", "metric_col": "amount"}}],
             })
@@ -475,7 +481,8 @@ class TestDataExpertAdversarialAndE2E(unittest.TestCase):
             "steps": [{"step_id": "E01", "op": "M01_period_kpi_trend", "dataset": "mini", "params": {"date_col": "dt", "metric_col": "val"}}],
         })
         run_g2_plan(self.run_dir)
-        atomic_write_json(self.run_dir / "calc_results.json", {"results": {"E01": {"op": "M01_period_kpi_trend", "current_value": 100}}})
+        freeze(self.run_dir,{"question":"Q"})
+        self.assertEqual(_run_cli("calc","--run-dir",str(self.run_dir)).returncode,0)
         run_g3_calc(self.run_dir)
         atomic_write_json(self.run_dir / "report_bundle.json", {
             "title": "Mini Report",
@@ -486,6 +493,7 @@ class TestDataExpertAdversarialAndE2E(unittest.TestCase):
         })
         run_g4_delivery(self.run_dir)
 
+        decide(self.run_dir,approval(self.run_dir))
         for fn, fname in ((render_docx_report, "r.docx"), (render_pptx_report, "r.pptx"), (render_pdf_report, "r.pdf")):
             out = fn(self.run_dir, self.run_dir / fname)
             self.assertTrue("path" in out or out.get("status") == "SKIPPED_MISSING_OPTIONAL_DEP")
