@@ -32,6 +32,12 @@ export function buildRuntimeEnv(env = process.env, platform = process.platform) 
   return child;
 }
 
+function stderrTail(error, limit = 600) {
+  const text = typeof error?.stderr === "string" ? error.stderr.trim() : "";
+  if (!text) return "";
+  return text.split(/\r?\n/).filter(line => line.trim()).slice(-6).join("\n").slice(-limit);
+}
+
 export async function runEngineCli({ pythonBin = discoverPythonBin(), workspaceRoot, command, args = [], input, internal = false }) {
   if ((!commands.includes(command) && !(internal && command === "review-packet")) || !Array.isArray(args) || args.some(arg => typeof arg !== "string")) {
     throw new TypeError("Invalid data-expert command or arguments");
@@ -55,7 +61,11 @@ export async function runEngineCli({ pythonBin = discoverPythonBin(), workspaceR
     }
     return { ok: false, status: "ERROR", error_code: "HOST_EXEC_FAILED",
       message: "Cannot run ba_da_engine.cli. Check pythonBin, workspaceRoot and Python dependencies.",
-      cause: error.code ?? "INVALID_OUTPUT" };
+      cause: error.code ?? "INVALID_OUTPUT",
+      // argparse and import failures only talk on stderr; without this tail an
+      // exit code 2 shows up as an opaque cause and the caller cannot tell that
+      // a required flag (for example --stage) is missing.
+      ...(stderrTail(error) ? { detail: stderrTail(error) } : {}) };
   }
 }
 

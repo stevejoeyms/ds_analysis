@@ -101,13 +101,40 @@ def _cmd_calc(args: argparse.Namespace) -> None:
     _emit({"ok": True, "evidence_ids": list(results.keys()), "results": results})
 
 
+def _read_answer(args: argparse.Namespace) -> Dict[str, Any]:
+    hint = getattr(args, "answer_file", None)
+    if hint:
+        try:
+            return read_json(Path(hint))
+        except FileNotFoundError:
+            raise EngineError("G5_MISSING_PAYLOAD", f"Reviewer answer file not found: {hint}")
+        except json.JSONDecodeError as exc:
+            raise EngineError("G5_BAD_PAYLOAD", f"Reviewer answer {hint} is not valid JSON: {exc.msg} (line {exc.lineno}, column {exc.colno})")
+    raw = ""
+    try:
+        if sys.stdin is not None and not sys.stdin.isatty():
+            raw = sys.stdin.read()
+    except (ValueError, OSError):
+        raw = ""
+    if not raw.strip():
+        raise EngineError(
+            "G5_MISSING_PAYLOAD",
+            "G5 needs the reviewer answer: pass --answer-file <json> or pipe it on stdin.",
+            hint="Run review-packet first; the answer must carry its fingerprint plus assessment, checks and coverage rows.",
+        )
+    try:
+        return json.loads(raw)
+    except json.JSONDecodeError as exc:
+        raise EngineError("G5_BAD_PAYLOAD", f"Reviewer answer is not valid JSON: {exc.msg} (line {exc.lineno}, column {exc.colno})")
+
+
 def _cmd_gate(args: argparse.Namespace) -> None:
     run_dir = Path(args.run_dir).resolve()
     dp_root = Path(args.domain_packs_root).resolve() if args.domain_packs_root else None
     stage = args.stage.upper()
     if stage=="G5":
         from .review import decide
-        res=decide(run_dir,json.load(sys.stdin))
+        res=decide(run_dir,_read_answer(args))
     elif stage == "G1":
         res = run_g1_ingest(run_dir)
     elif stage == "G2":
@@ -201,6 +228,7 @@ def main() -> None:
     p_gate.add_argument("--run-dir", required=True)
     p_gate.add_argument("--stage", required=True, choices=["G1", "G2", "G3", "G4", "G5"])
     p_gate.add_argument("--domain-packs-root")
+    p_gate.add_argument("--answer-file")
     p_gate.set_defaults(func=_cmd_gate)
 
     p_ren = sub.add_parser("render")

@@ -1,6 +1,7 @@
 """Stage the Windows plugin offline from repository sources and pinned wheels."""
 import argparse
 import hashlib
+import os
 import json
 import shutil
 import subprocess
@@ -64,10 +65,10 @@ def build_package(destination):
         package = Path(tmp) / "package"
         package.mkdir()
         stage(package)
-        npm = shutil.which("npm")
-        if not npm:
+        npm = [os.environ["NODE_EXE"], os.environ["NPM_CLI"]] if os.environ.get("NPM_CLI") else [shutil.which("npm")]
+        if not npm[0]:
             raise RuntimeError("npm is required to produce the plugin archive")
-        output = subprocess.check_output([npm, "pack", "--offline", "--ignore-scripts", "--json",
+        output = subprocess.check_output([*npm, "pack", "--offline", "--ignore-scripts", "--json",
                                           "--cache", str(Path(tmp) / "cache"),
                                           "--pack-destination", str(destination)], cwd=package)
         return destination / json.loads(output)[0]["filename"]
