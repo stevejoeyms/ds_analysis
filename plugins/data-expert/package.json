@@ -1,13 +1,21 @@
 {
   "name": "@local/data-expert",
-  "version": "0.1.4",
+  "version": "0.1.5",
   "description": "经营分析、异常归因与对账。核对原题、计算证据及结论，明确未知与假设。",
   "type": "module",
   "main": "./index.js",
   "engines": {
-    "dsh": ">=0.2.2-rc.5 <0.3.0"
+    "dsh": ">=0.2.2-rc.5"
   },
-  "files": ["index.js", "cordis.patch.yml", "README.md", "engine", "vendor", "skills", "package-integrity.json"],
+  "files": [
+    "index.js",
+    "cordis.patch.yml",
+    "README.md",
+    "engine",
+    "vendor",
+    "skills",
+    "package-integrity.json"
+  ],
   "scripts": {
     "build:offline": "python ../../scripts/build_plugin_package.py"
   },

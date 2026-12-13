@@ -9,7 +9,8 @@ import { fileURLToPath } from "node:url";
 import { apply, buildRuntimeEnv, discoverPythonBin } from "../plugins/data-expert/index.js";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-const patchText = readFileSync(path.join(root, "plugins/data-expert/cordis.patch.yml"), "utf8");
+// Checkouts on Windows may use CRLF; the assertion is about structure, not line endings.
+const patchText = readFileSync(path.join(root, "plugins/data-expert/cordis.patch.yml"), "utf8").replace(/\r\n/g, "\n");
 assert.match(patchText, /^- insert:\n\s+- id: data-expert\n\s+name: '@local\/data-expert'\n\s+config: \{\}/);
 
 let registered;
