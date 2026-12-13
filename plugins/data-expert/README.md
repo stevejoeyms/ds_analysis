@@ -1,28 +1,31 @@
-# `@local/data-expert`
+# 数据分析专家（`@local/data-expert`）
 
-## 从课题到交付
+面向日常经营分析、异常原因定位、跨表对账与假设验证的 DSH 离线分析插件。
 
-用于经营复盘、异常定位、对账和假设验证。比如销售下滑时，先核对样本和同期口径，再量化地区贡献。缺少客户历史时，不能把流失当成原因。
+它把「提问题 → 查数据 → 算数字 → 核对结论 → 出报告」固定成一套可追溯的工作流程：**数字全部由本地 Python 引擎真实算出，不让大模型心算或凭空编造结论**。
 
-用户原题 → 最少取数 → G1 覆盖 → G2 口径和筛选 → G3 执行验算 → G4 报告证据 → G5 独立复核 → 交付
+---
 
-用 `init-run --run-dir RUN --brief-file brief.json` 固定原题，示例 `{"question":"收入为何下降","objectives":["量化区域贡献"],"approved_changes":[]}`。后续只追加用户确认的变更。计划中每个 filters 名称须有 filter_rules 定义，如 `{"exclude_test_accounts":{"column":"is_test","op":"eq","value":0}}`。G4 可用 `binding` 绑定 field、unit、text 与 baseline。
-G4 后通过插件 data_expert_exec 的 review 命令传入 ["--run-dir","RUN"]。审查使用当前 DSH 模型的两个新上下文，先看原题和计算，再核对报告。需要可用的模型服务。仅在可信本地工作区使用，文件摘要用于防止误用旧结果，不能证明作者身份。模型判断可能出错。
+## 它是怎么帮你做分析的？
 
-取数前先聚合或选列。排除无关姓名、手机号、证件、地址，避免在文件名和备注携带个人信息。规则无法识别所有自由文本。ingest 的 --privacy-file 或网页文件的 privacy 按列名提供 method、scope、represents、comparable。客户去重还需来源确认 unique=true 并声明 entity=customer。号码或 VIN 只代表联系方式或车辆。
+1. **先锁定你的问题**：固定本次要回答的核心问题和目标，后续分析不跑偏。
+2. **数据接入与体检**：只读取分析需要的字段，自动检查编码、前导零、缺失值、Excel 未计算公式缓存，并提示剥离无关个人隐私列。
+3. **先定口径，再做计算**：先明确统计口径与筛选条件（如排除测试账号、对齐同期天数），再调用本地 Python 算子完成汇总、对比、拆解、异常检测或对账，每一步都留下可核对的证据编号。
+4. **独立复核与纠偏**：报告生成后，插件会自动用独立审查视角对照「你的原问题、真实计算证据与报告文字」——如果发现把“收入下降”偷换成“利润下降”、缺少证据支撑或样本周期不一致，会自动拦截并要求修正（最多有限次重试熔断，避免死循环）。
+5. **一键多格式交付**：复核通过后，统一输出交互网页报告（HTML）、Word、Excel（含审计明细与公式）、PPT、Markdown 与分析树图（Draw.io）。
 
-DSH Cordis plugin for the deterministic BA+DA engine. Supported host range: DSH `>=0.2.2-rc.5 <0.3.0`.
+---
 
-## Offline release
+## 怎么开始使用？
 
-From the repository root, run:
+- 在 DSH 对话框中直接输入 `@local/data-expert`，说明你的业务问题以及数据文件所在目录（例如本地 CSV / Excel，或通过浏览器插件采集落盘的数据），插件会自动按上述步骤推进。
+- 若分析过程中需要补充条件或变更目标，在对话中直接确认即可。
 
-```sh
-python3 scripts/build_plugin_package.py --out-dir dist
-```
+---
 
-The resulting tgz contains the Python engine, its domain/contracts/assets, both BA+DA skills, and the checked-in Windows wheels for PyYAML, chardet, docxtpl, Jinja2, MarkupSafe, python-docx, lxml, pywin32 and typing_extensions. The plugin adds its packaged engine and `vendor/` directory to `PYTHONPATH`. Core pandas, numpy and openpyxl remain Harness Python prerequisites; pyarrow and matplotlib are optional and are not bundled. No npm runtime dependencies or online installation are required.
+## 使用边界与说明
 
-Install the tgz with DSH's normal plugin command. To install the included skills, copy `skills/ba-da-delivery` and `skills/ba-da-orchestrator` into `%USERPROFILE%\.dsh\skills\` (the `package-integrity.json` records the included skill and wheel versions and file hashes). `workspaceRoot` and `pythonBin` plugin configuration override the host cwd and discovered Harness Python.
-
-Python selection uses `DSH_NODE_EXECUTABLE` when set, otherwise the Node executable, and prefers the adjacent DSH primary runtime Python before falling back to `python` on Windows or `python3` elsewhere. On Windows, pywin32 paths are included so `win32com.client` can import; Excel COM recalculation still requires installed Microsoft Excel.
+- **运行环境**：内置本地 Python 分析引擎与离线依赖，无需联网即可运行；适用于 DSH `>=0.2.2-rc.5`。
+- **隐私保护**：建议在取数阶段先聚合或筛选必要列，避免将无关的姓名、手机号、证件号或地址带入分析文件与报告中。
+- **可选输出**：HTML / Word / Excel / PPT / Markdown / Draw.io 开箱即用；PDF 导出为可选项（需本机 Python 环境带有 `reportlab`）。
+- **使用范围**：仅在可信的本地工作区中使用，独立复核结果用于辅助把关事实与口径一致性，关键经营决策请结合人工复核。

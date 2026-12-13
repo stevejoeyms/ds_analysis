@@ -21,6 +21,7 @@ from .controls import filtered, sanitized, check_gate_files
 from .gates import run_g1_ingest, run_g2_plan, run_g3_calc, run_g4_delivery
 from .ingest import ingest_file, load_canonical_dataset, register_web_batch
 from .ops import dispatch_operator, list_operators
+from .renderers.guard import assert_ready_for_render
 from .renderers import (
     render_docx_report,
     render_drawio,
@@ -150,37 +151,82 @@ def _cmd_gate(args: argparse.Namespace) -> None:
 
 def _cmd_render(args: argparse.Namespace) -> None:
     run_dir = Path(args.run_dir).resolve()
+    formats = [f.strip().lower() for f in args.formats.split(",") if f.strip()]
+    supported = {"html", "md", "markdown", "xlsx", "excel", "docx", "pptx", "pdf", "drawio", "svg", "png"}
+    for fmt in formats:
+        if fmt not in supported:
+            raise EngineError("UNKNOWN_RENDER_FORMAT", f"Unsupported render format: {fmt}")
+
+    bundle = assert_ready_for_render(run_dir)
     out_dir = Path(args.out_dir or (run_dir / "deliverables")).resolve()
     out_dir.mkdir(parents=True, exist_ok=True)
-    formats = [f.strip().lower() for f in args.formats.split(",") if f.strip()]
+
     rendered = []
     for fmt in formats:
         if fmt == "html":
-            rendered.append(render_html_report(run_dir, out_dir / "report.html"))
+            target = out_dir / "report.html"
+            action = lambda t=target: render_html_report(run_dir, t)
         elif fmt in ("md", "markdown"):
-            rendered.append(render_markdown_report(run_dir, out_dir / "report.md"))
+            target = out_dir / "report.md"
+            action = lambda t=target: render_markdown_report(run_dir, t)
         elif fmt in ("xlsx", "excel"):
-            rendered.append(render_excel_report(run_dir, out_dir / "report.xlsx"))
+            target = out_dir / "report.xlsx"
+            action = lambda t=target: render_excel_report(run_dir, t)
         elif fmt == "docx":
-            rendered.append(render_docx_report(run_dir, out_dir / "report.docx"))
+            target = out_dir / "report.docx"
+            action = lambda t=target: render_docx_report(run_dir, t)
         elif fmt == "pptx":
-            rendered.append(render_pptx_report(run_dir, out_dir / "report.pptx"))
+            target = out_dir / "report.pptx"
+            action = lambda t=target: render_pptx_report(run_dir, t)
         elif fmt == "pdf":
-            rendered.append(render_pdf_report(run_dir, out_dir / "report.pdf"))
+            target = out_dir / "report.pdf"
+            action = lambda t=target: render_pdf_report(run_dir, t)
         elif fmt == "drawio":
-            rendered.append(render_drawio(run_dir, out_dir / "analysis_tree.drawio"))
-        elif fmt in ("svg", "png"):
-            bundle = read_json(run_dir / "report_bundle.json")
+            target = out_dir / "analysis_tree.drawio"
+            action = lambda t=target: render_drawio(run_dir, t)
+        else:
+            target = out_dir / f"kpi_chart.{fmt}"
             vals = [
                 {"label": k.get("label", ""), "value": k.get("raw_value", 0)}
                 for k in bundle.get("kpis", [])
                 if isinstance(k.get("raw_value"), (int, float))
             ]
-            rendered.append(render_static_svg_chart(run_dir, out_dir / f"kpi_chart.{fmt}", vals, title=str(bundle.get("title", "KPI Chart"))))
-        else:
-            raise EngineError("UNKNOWN_RENDER_FORMAT", f"Unsupported render format: {fmt}")
+            action = lambda t=target, v=vals: render_static_svg_chart(run_dir, t, v, title=str(bundle.get("title", "KPI Chart")))
+
+        try:
+            rendered.append(action())
+        except EngineError as exc:
+            if exc.code != "ATOMIC_WRITE_FAILED":
+                raise
+            rendered.append({
+                "format": fmt,
+                "path": str(target),
+                "status": "FAILED_IO",
+                "error": f"{exc.code}: {exc.message}",
+            })
+        except (PermissionError, OSError) as exc:
+            rendered.append({
+                "format": fmt,
+                "path": str(target),
+                "status": "FAILED_IO",
+                "error": f"{type(exc).__name__}: {exc}",
+            })
+
+    failed = [item for item in rendered if item.get("status") == "FAILED_IO"]
+    succeeded = [item for item in rendered if item.get("status") not in ("FAILED_IO", "SKIPPED_MISSING_OPTIONAL_DEP")]
     record_lineage(run_dir, "render", {"deliverables": rendered})
-    _emit({"ok": True, "deliverables": rendered})
+    if failed and not succeeded:
+        raise EngineError(
+            "RENDER_IO_FAILED",
+            f"All requested render outputs failed due to file/IO lock: {', '.join(item['path'] for item in failed)}",
+            hint="Close any applications (such as Excel) holding the target files and retry.",
+            status="ERROR",
+            details={"deliverables": rendered, "failed_formats": failed},
+        )
+    payload: Dict[str, Any] = {"ok": True, "deliverables": rendered}
+    if failed:
+        payload["failed_formats"] = failed
+    _emit(payload)
 
 
 def _cmd_bump_attempt(args: argparse.Namespace) -> None:

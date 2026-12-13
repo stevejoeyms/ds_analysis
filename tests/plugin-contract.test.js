@@ -75,9 +75,11 @@ try {
 
 const { review } = await import("../plugins/data-expert/index.js");
 const calls = [];
-const verdict = await review({ forward: { goals: { question: "利润" } }, report: { title: "收入" }, claims: ["title"], fingerprint: "x" }, async (_, body) => {
+const verdict = await review({ forward: { goals: { question: "利润" }, calculation: { results: { E01: {} } } }, report: { title: "收入" }, claims: ["title"], fingerprint: "x" }, async (_, body) => {
   calls.push(body);
-  return calls.length === 1 ? { assessment: [{ id: "question" }] } : { checks: [], coverage: [] };
+  return JSON.stringify(calls.length === 1
+    ? { assessment: [{ id: "question", result: "limited", basis: "仅核对利润目标", evidence: [] }] }
+    : { checks: [{ id: "title", result: "supported", basis: "依据 E01", evidence: ["E01"] }], coverage: [{ id: "question", result: "limited", basis: "缺利润分解", evidence: [] }] });
 });
 assert.equal(calls.length, 2);
 assert.equal(calls[0].report, undefined);

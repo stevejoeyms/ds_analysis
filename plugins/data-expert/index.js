@@ -107,13 +107,17 @@ const KINDS = ["scope", "coverage", "calculation", "unsupported", "omission", "c
 // a bare SyntaxError which execute() folded into REVIEW_PENDING, so a provider
 // hiccup looked like "review service unavailable". Fail with a diagnosable code
 // and let askJson retry once instead.
+function answerError(message) {
+  return Object.assign(new Error(message), { reviewCode: "REVIEW_ANSWER_INCOMPLETE" });
+}
+
 export function parseAnswer(text, label) {
   const cleaned = String(text ?? "").trim().replace(/^```(?:json)?\s*/i, "").replace(/\s*```$/, "").trim();
-  if (!cleaned) throw Error(label + ": EMPTY_REVIEW_ANSWER");
+  if (!cleaned) throw answerError(label + ": EMPTY_REVIEW_ANSWER");
   try {
     return JSON.parse(cleaned);
   } catch (error) {
-    throw Error(label + ": BAD_REVIEW_ANSWER " + String(error?.message || error).slice(0, 120));
+    throw answerError(label + ": BAD_REVIEW_ANSWER " + String(error?.message || error).slice(0, 120));
   }
 }
 
@@ -132,7 +136,13 @@ export function rowProblem(rows, ids, evidence) {
     if (typeof row.basis !== "string" || !row.basis.trim()) return "EMPTY_BASIS " + row.id;
     if (!Array.isArray(row.evidence) || row.evidence.some((ref) => !evidence.includes(ref))) return "BAD_EVIDENCE " + row.id;
     if (row.result === "supported" && row.evidence.length === 0) return "SUPPORTED_WITHOUT_EVIDENCE " + row.id;
-    if (row.result === "issue" && (!STAGES.includes(row.stage) || typeof row.impact !== "string" || !row.impact.trim() || !KINDS.includes(row.kind))) return "INCOMPLETE_ISSUE " + row.id;
+    if (row.result === "issue") {
+      const missingFields = [];
+      if (!STAGES.includes(row.stage)) missingFields.push("stage");
+      if (typeof row.impact !== "string" || !row.impact.trim()) missingFields.push("impact");
+      if (!KINDS.includes(row.kind)) missingFields.push("kind");
+      if (missingFields.length) return "INCOMPLETE_ISSUE " + row.id + " missing=" + JSON.stringify(missingFields);
+    }
   }
   return "";
 }
@@ -144,7 +154,7 @@ async function askJson(ask, system, payload, label, problemOf) {
     try {
       const parsed = parseAnswer(await ask(system + retry + "\n" + ANSWER_RULE, payload), label);
       const problem = problemOf(parsed);
-      if (problem) throw Error(label + ": " + problem);
+      if (problem) throw answerError(label + ": " + problem);
       return parsed;
     } catch (error) {
       failure = error;
@@ -192,6 +202,14 @@ async function reviewer(ctx) {
   };
 }
 
+export function classifyReviewError(error) {
+  const detail = String((error && (error.stack || error.message)) || error);
+  if (error?.reviewCode === "REVIEW_ANSWER_INCOMPLETE") {
+    return { ok: false, error_code: "REVIEW_ANSWER_INCOMPLETE", message: "独立复核返回格式或字段不完整，请重试或检查模型输出", detail };
+  }
+  return { ok: false, error_code: "REVIEW_PENDING", message: "独立复核暂不可用，暂停交付", detail };
+}
+
 async function execute(ctx, options) {
   const { command, args } = options;
   if (command !== "review") return runEngineCli(options);
@@ -203,8 +221,8 @@ async function execute(ctx, options) {
     const input = await review(packet, await reviewer(ctx));
     return await runEngineCli({ ...options, command: "gate", args: [...args, "--stage", "G5"], input });
   } catch (error) {
-    const detail = String((error && (error.stack || error.message)) || error);
-    ctx.logger?.warn?.("data-expert review failed: " + detail);
-    return { ok: false, error_code: "REVIEW_PENDING", message: "独立复核暂不可用，暂停交付", detail };
+    const classified = classifyReviewError(error);
+    ctx.logger?.warn?.("data-expert review failed: " + classified.detail);
+    return classified;
   }
 }

@@ -513,6 +513,70 @@ class TestDataExpertAdversarialAndE2E(unittest.TestCase):
         self.assertEqual(p_bad.returncode, 2)
         self.assertEqual(json.loads(p_bad.stdout)["error_code"], "UNKNOWN_RENDER_FORMAT")
 
+    def test_t16_render_isolates_permission_error_and_continues(self) -> None:
+        """T16 (P3-7): Locked Excel file fails only xlsx with FAILED_IO while other formats succeed; all-failed returns RENDER_IO_FAILED."""
+        import io
+        from contextlib import redirect_stdout
+        from unittest.mock import patch
+        from ba_da_engine import cli as engine_cli
+
+        csv_path = self.landing / "mini.csv"
+        csv_path.write_text("dt,val\n2026-11-01,100\n", encoding="utf-8")
+        ingest_file(self.run_dir, csv_path, self.landing, dataset_id="mini")
+        run_g1_ingest(self.run_dir)
+        atomic_write_json(self.run_dir / "analysis_plan.json", {
+            "business_question": "Q",
+            "scenario_type": "quick_lookup",
+            "datasets": ["mini"],
+            "steps": [{"step_id": "E01", "op": "M01_period_kpi_trend", "dataset": "mini", "params": {"date_col": "dt", "metric_col": "val"}}],
+        })
+        run_g2_plan(self.run_dir)
+        freeze(self.run_dir, {"question": "Q"})
+        self.assertEqual(_run_cli("calc", "--run-dir", str(self.run_dir)).returncode, 0)
+        run_g3_calc(self.run_dir)
+        atomic_write_json(self.run_dir / "report_bundle.json", {
+            "title": "Mini Report",
+            "executive_summary": "Total is 100.",
+            "kpis": [{"label": "Total", "value": "100", "raw_value": 100}],
+            "findings": [{"claim_type": "fact", "statement": "Total is 100.", "evidence_id": "E01"}],
+            "sections": [],
+        })
+        run_g4_delivery(self.run_dir)
+        decide(self.run_dir, approval(self.run_dir))
+
+        out_dir = self.run_dir / "deliverables_t16"
+        # Unknown format before any rendering should not produce html
+        buf_bad = io.StringIO()
+        with patch.object(sys, "argv", ["cli", "render", "--run-dir", str(self.run_dir), "--out-dir", str(out_dir), "--formats", "html,bogus"]):
+            with redirect_stdout(buf_bad), self.assertRaises(SystemExit) as cm:
+                engine_cli.main()
+        self.assertEqual(cm.exception.code, 2)
+        self.assertFalse((out_dir / "report.html").exists())
+
+        # PermissionError on xlsx isolates xlsx and still renders html & md
+        buf_partial = io.StringIO()
+        with patch("ba_da_engine.cli.render_excel_report", side_effect=PermissionError("locked by Excel")):
+            with patch.object(sys, "argv", ["cli", "render", "--run-dir", str(self.run_dir), "--out-dir", str(out_dir), "--formats", "html,xlsx,md"]):
+                with redirect_stdout(buf_partial), self.assertRaises(SystemExit) as cm:
+                    engine_cli.main()
+        self.assertEqual(cm.exception.code, 0)
+        res_partial = json.loads(buf_partial.getvalue())
+        self.assertTrue(res_partial["ok"])
+        self.assertTrue((out_dir / "report.html").exists())
+        self.assertTrue((out_dir / "report.md").exists())
+        self.assertEqual(len(res_partial["failed_formats"]), 1)
+        self.assertEqual(res_partial["failed_formats"][0]["status"], "FAILED_IO")
+        self.assertIn("report.xlsx", res_partial["failed_formats"][0]["path"])
+
+        # All formats locked -> RENDER_IO_FAILED
+        buf_all = io.StringIO()
+        with patch("ba_da_engine.cli.render_excel_report", side_effect=PermissionError("locked by Excel")):
+            with patch.object(sys, "argv", ["cli", "render", "--run-dir", str(self.run_dir), "--out-dir", str(out_dir), "--formats", "xlsx"]):
+                with redirect_stdout(buf_all), self.assertRaises(SystemExit) as cm:
+                    engine_cli.main()
+        self.assertEqual(cm.exception.code, 1)
+        self.assertEqual(json.loads(buf_all.getvalue())["error_code"], "RENDER_IO_FAILED")
+
 
 
 
