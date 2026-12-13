@@ -217,6 +217,17 @@ class TestDataExpertAdversarialAndE2E(unittest.TestCase):
             register_web_batch(self.run_dir, batch_dir, self.landing)
         self.assertEqual(ctx.exception.code, "PATH_TRAVERSAL_BLOCKED")
 
+    def test_t6b_relative_source_resolves_against_landing_root(self) -> None:
+        """A landing-root-relative --source is accepted; an escaping one is still blocked."""
+        csv = self.landing / "rel" / "sales.csv"
+        csv.parent.mkdir(parents=True, exist_ok=True)
+        csv.write_text("region,amount\nEast,10\n", encoding="utf-8")
+        prof = ingest_file(self.run_dir, Path("rel/sales.csv"), self.landing, dataset_id="rel")
+        self.assertEqual(prof["row_count"], 1)
+        with self.assertRaises(EngineError) as ctx:
+            ingest_file(self.run_dir, Path("../outside.csv"), self.landing, dataset_id="bad")
+        self.assertEqual(ctx.exception.code, "PATH_TRAVERSAL_BLOCKED")
+
     def test_t7_and_t10_full_cli_e2e_from_ds_playwright_to_ssot_deliverables(self) -> None:
         """T7 & T10: Full CLI E2E from ds_playwright source_meta.json -> G1 -> G2 -> calc -> G3 -> G4 -> offline HTML/MD/XLSX/DrawIO."""
         batch_dir = self.landing / "web" / "batch_001"

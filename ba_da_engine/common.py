@@ -176,6 +176,6 @@ def ensure_within_root(target: Path, root: Path) -> Path:
         raise EngineError(
             "PATH_TRAVERSAL_BLOCKED",
             f"Path escapes allowed root: {target}",
-            hint=f"All source files must stay inside {resolved_root}",
+            hint=f"All source files must stay inside {resolved_root}; a relative path is resolved against that root",
         ) from exc
     return resolved_target

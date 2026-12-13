@@ -326,8 +326,13 @@ def ingest_file(
     sheet_name: Optional[str] = None,
     privacy=None,
 ) -> Dict[str, Any]:
-    """Ingest a single file inside landing_root into run_dir and update profile.json."""
-    resolved = ensure_within_root(source_path, landing_root)
+    """Ingest a single file inside landing_root into run_dir and update profile.json.
+
+    A relative source is taken relative to landing_root, which is what a caller
+    reading ``--source sales.csv`` next to ``--landing-root D:/landing`` expects.
+    """
+    candidate = source_path if source_path.is_absolute() else landing_root / source_path
+    resolved = ensure_within_root(candidate, landing_root)
     if not resolved.exists() or not resolved.is_file():
         raise EngineError("SOURCE_FILE_MISSING", f"Source file does not exist: {resolved}")
 
