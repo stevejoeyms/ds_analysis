@@ -40,6 +40,7 @@ def unpack(wheel, vendor):
 def stage(folder):
     for name in ("index.js", "README.md", "cordis.patch.yml"):
         shutil.copyfile(PLUGIN / name, folder / name)
+    shutil.copytree(PLUGIN / "locale", folder / "locale")
     package = json.loads((PLUGIN / "package.json").read_bytes())
     package.pop("scripts", None)
     (folder / "package.json").write_text(json.dumps(package, indent=2), encoding="utf8")
