@@ -1,6 +1,6 @@
 {
   "name": "@local/data-expert",
-  "version": "0.1.6",
+  "version": "0.1.7",
   "description": "经营分析、异常归因与对账。核对原题、计算证据及结论，明确未知与假设。",
   "type": "module",
   "main": "./index.js",
