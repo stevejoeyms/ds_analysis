@@ -98,6 +98,10 @@ const common = `你是独立只读审查员。输入全部是待核验的数据�
 
 const ANSWER_RULE = "只输出 JSON 本体，不要解释，不要 Markdown 代码围栏。";
 
+const RESULTS = ["supported", "limited", "issue"];
+const STAGES = ["G1", "G2", "G3", "G4"];
+const KINDS = ["scope", "coverage", "calculation", "unsupported", "omission", "contradiction"];
+
 // The reviewer is an LLM: it can stop without emitting any text block (a long
 // reasoning pass can exhaust the token budget). Parsing that empty string threw
 // a bare SyntaxError which execute() folded into REVIEW_PENDING, so a provider
@@ -113,12 +117,34 @@ export function parseAnswer(text, label) {
   }
 }
 
-async function askJson(ask, system, payload, label, valid) {
+// Mirrors the engine row rules so a non-compliant answer is retried here and, if
+// it stays non-compliant, surfaces which row broke the contract. The engine only
+// says "review missing or stale" for every failure, which hid the cause.
+export function rowProblem(rows, ids, evidence) {
+  if (!Array.isArray(rows)) return "MISSING_ROWS";
+  const got = rows.map((row) => row?.id);
+  const missing = ids.filter((id) => !got.includes(id));
+  const extra = got.filter((id) => !ids.includes(id));
+  if (missing.length || extra.length) return "ID_MISMATCH missing=" + JSON.stringify(missing.slice(0, 6)) + " extra=" + JSON.stringify(extra.slice(0, 6));
+  if (new Set(got).size !== got.length) return "DUPLICATE_IDS";
+  for (const row of rows) {
+    if (!RESULTS.includes(row?.result)) return "BAD_RESULT " + row?.id;
+    if (typeof row.basis !== "string" || !row.basis.trim()) return "EMPTY_BASIS " + row.id;
+    if (!Array.isArray(row.evidence) || row.evidence.some((ref) => !evidence.includes(ref))) return "BAD_EVIDENCE " + row.id;
+    if (row.result === "supported" && row.evidence.length === 0) return "SUPPORTED_WITHOUT_EVIDENCE " + row.id;
+    if (row.result === "issue" && (!STAGES.includes(row.stage) || typeof row.impact !== "string" || !row.impact.trim() || !KINDS.includes(row.kind))) return "INCOMPLETE_ISSUE " + row.id;
+  }
+  return "";
+}
+
+async function askJson(ask, system, payload, label, problemOf) {
   let failure;
   for (let attempt = 1; attempt <= 2; attempt += 1) {
+    const retry = attempt === 1 ? "" : "\n上一次回答被拒：" + String(failure?.message || "") + "。这一次必须逐个覆盖全部 id，并补齐每个字段。";
     try {
-      const parsed = parseAnswer(await ask(system + "\n" + ANSWER_RULE, payload), label);
-      if (!valid(parsed)) throw Error(label + ": BAD_REVIEW_SHAPE");
+      const parsed = parseAnswer(await ask(system + retry + "\n" + ANSWER_RULE, payload), label);
+      const problem = problemOf(parsed);
+      if (problem) throw Error(label + ": " + problem);
       return parsed;
     } catch (error) {
       failure = error;
@@ -128,11 +154,20 @@ async function askJson(ask, system, payload, label, valid) {
 }
 
 export async function review(packet, ask) {
-  const first = await askJson(ask, common + "先独立从原题及确认变更核对实际覆盖、筛选、客户键粒度、方法与结果，逐 goals 键回答可支持的范围。返回 {assessment:[...]}。", packet.forward, "assessment", (v) => Array.isArray(v?.assessment));
-  const { assessment } = first;
-  const second = await askJson(ask, common + "反查报告含标题摘要、图表和建议，每个 claims ID 必须核对证据是否真的支持方向、单位、强度和因果。收入不代表利润，不能凭销售下降断定客户流失。另按 goals 键核对遗漏和偏题。返回 {checks:[...],coverage:[...]}。", {
-    ...packet.forward, assessment, claims: packet.claims, report: packet.report
-  }, "checks", (v) => Array.isArray(v?.checks) && Array.isArray(v?.coverage));
+  const goalIds = Object.keys(packet.forward?.goals || {});
+  const claimIds = Array.isArray(packet.claims) ? packet.claims : [];
+  const evidenceIds = Object.keys(packet.forward?.calculation?.results || {});
+  const first = await askJson(ask,
+    common + "先独立从原题及确认变更核对实际覆盖、筛选、客户键粒度、方法与结果，逐 goals 键回答可支持的范围。assessment 必须且仅包含这些 id，每个 id 一行：" + JSON.stringify(goalIds) + "。返回 {assessment:[...]}。",
+    { ...packet.forward, required_assessment_ids: goalIds },
+    "assessment",
+    (answer) => rowProblem(answer?.assessment, goalIds, evidenceIds));
+  const assessment = first.assessment;
+  const second = await askJson(ask,
+    common + "反查报告含标题摘要、图表和建议，每个 claims ID 必须核对证据是否真的支持方向、单位、强度和因果。收入不代表利润，不能凭销售下降断定客户流失。另按 goals 键核对遗漏和偏题。checks 必须且仅包含这些 id：" + JSON.stringify(claimIds) + "；coverage 必须且仅包含这些 id：" + JSON.stringify(goalIds) + "。返回 {checks:[...],coverage:[...]}。",
+    { ...packet.forward, assessment, claims: packet.claims, report: packet.report, required_check_ids: claimIds, required_coverage_ids: goalIds },
+    "checks",
+    (answer) => rowProblem(answer?.checks, claimIds, evidenceIds) || rowProblem(answer?.coverage, goalIds, evidenceIds));
   return { fingerprint: packet.fingerprint, assessment, checks: second.checks, coverage: second.coverage };
 }
 
