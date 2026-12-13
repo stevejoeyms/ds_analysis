@@ -123,7 +123,9 @@ async function execute(ctx, options) {
     if (packet.cached) return { ok: true, gate: "G5", ...packet.cached };
     const input = await review(packet, await reviewer(ctx));
     return await runEngineCli({ ...options, command: "gate", args: [...args, "--stage", "G5"], input });
-  } catch {
-    return { ok: false, error_code: "REVIEW_PENDING", message: "独立复核暂不可用，暂停交付" };
+  } catch (error) {
+    const detail = String((error && (error.stack || error.message)) || error);
+    ctx.logger?.warn?.("data-expert review failed: " + detail);
+    return { ok: false, error_code: "REVIEW_PENDING", message: "独立复核暂不可用，暂停交付", detail };
   }
 }
